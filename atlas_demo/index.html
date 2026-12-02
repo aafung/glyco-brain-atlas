@@ -15,11 +15,11 @@
 <style>
 :root, [data-theme="dark"] {
   --bg:#0a0c11; --panel:#0f1218; --panel-2:#171b23; --line:#222734; --text:#e6e8ee; --muted:#8a91a2;
-  --accent:#d9b878; --glass:rgba(15,18,24,.8); --shadow:0 12px 40px rgba(0,0,0,.5); --scene:#0a0c11; --slice:#05070a;
+  --accent:#d9b878; --glass:rgba(15,18,24,.8); --shadow:0 12px 40px rgba(0,0,0,.5); --scene:#0a0c11; --slice:#05070a; --gate-glow:20%; --gate-edge:rgba(0,0,0,.85);
 }
 [data-theme="light"] {
   --bg:#f3f0e9; --panel:#fbf9f4; --panel-2:#efebe2; --line:#ddd6c8; --text:#1d1c19; --muted:#6e695f;
-  --accent:#8a5a14; --glass:rgba(251,249,244,.84); --shadow:0 12px 40px rgba(60,50,30,.13); --scene:#f3f0e9; --slice:#0a0c10;
+  --accent:#8a5a14; --glass:rgba(251,249,244,.84); --shadow:0 12px 40px rgba(60,50,30,.13); --scene:#f3f0e9; --slice:#0a0c10; --gate-glow:4%; --gate-edge:rgba(96,74,36,.42);
 }
 * { box-sizing:border-box; }
 html, body { height:100%; }
@@ -32,7 +32,10 @@ a { color:inherit; }
 /* password gate: nothing else renders until unlocked */
 body:not(.unlocked) > :not(#gate):not(script) { display:none !important; }
 #gate { position:fixed; inset:0; display:grid; place-items:center; z-index:100;
-  background:radial-gradient(1200px 600px at 50% 30%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 70%), var(--bg); }
+  background:
+    radial-gradient(ellipse 85% 85% at 50% 44%, transparent 30%, var(--gate-edge) 100%),
+    radial-gradient(ellipse 60% 58% at 50% 40%, color-mix(in srgb, var(--accent) var(--gate-glow), transparent), color-mix(in srgb, var(--accent) calc(var(--gate-glow) * .35), transparent) 45%, transparent 100%),
+    var(--bg); }
 .gate-card { width:min(380px, calc(100% - 40px)); text-align:center; display:flex; flex-direction:column; align-items:center; gap:10px; }
 .gate-card img { width:92px; height:92px; margin-bottom:6px; }
 .gate-card h1 { font-size:34px; }
