@@ -1,0 +1,19 @@
+# Raw Allen downloads (~85 MB); re-create with pipeline/fetch_meshes.sh
+ccf_raw/
+pipeline/_ids.txt
+# Full-resolution originals; the web copies live in atlas_demo/img/
+images/
+# Python / notebooks / OS
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
+desktop.ini
+# Claude Code local settings
+.claude/
+# Analysis files not part of the viewer
+*.ipynb
+tony_seg_missed_nucs.py

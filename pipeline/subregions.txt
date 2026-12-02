@@ -1,0 +1,15 @@
+# division acronym: subregion acronyms (Allen CCFv3 2017). Used by build_ccf_assets.py and fetch_meshes.sh
+Isocortex: FRP MO SS GU VISC AUD VIS ACA PL ILA ORB AI RSP PTLp TEa PERI ECT
+OLF: MOB AOB AON TT DP PIR COA
+HPF: CA1 CA2 CA3 DG ENT SUB ProS PRE POST PAR
+CTXsp: CLA EP LA BLA BMA PA
+STR: CP ACB OT LSX CEA MEA
+PAL: GPe GPi SI MS NDB BST
+TH: VENT GENd LAT ATN MED MTN ILM RT GENv EPI
+HY: PVH SCH ARH VMH DMH LHA MBO ZI MPO AHN
+MB: SCs SCm IC SNr SNc VTA PAG MRN RN APN IPN RAmb PPN
+P: P-sen P-mot P-sat
+MY: MY-sen MY-mot MY-sat
+CB: VERM HEM CBN
+fiber tracts: lfbs mfbs cbf eps cm
+VS: VL V3 AQ V4

@@ -1,0 +1,741 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { I18N, REGION_NAMES } from './i18n.js';
+
+const $ = s => document.querySelector(s);
+const state = {
+  cond:'young', diff:false, axis:'coronal', t:0.1, clip:true, sel:null, focus:3,
+  colorBy:'anatomy', outlines:true, view:'atlas',
+  lang: localStorage.getItem('gba.lang') || 'en',
+  theme: localStorage.getItem('gba.theme') || 'dark',
+};
+const t = k => I18N[state.lang][k] ?? I18N.en[k] ?? k;
+document.querySelectorAll('[data-i18n]').forEach(el => el.textContent = t(el.dataset.i18n));
+
+/* ============================================================
+   Load Allen CCFv3 assets (built by pipeline/build_ccf_assets.py)
+   ============================================================ */
+async function gunzipMaybe(buf) {
+  const u = new Uint8Array(buf);
+  if (u[0] === 0x1f && u[1] === 0x8b) {   // some hosts already strip gzip; only decompress if still compressed
+    return new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  }
+  return u;
+}
+const [META, LAB, GLTF] = await Promise.all([
+  fetch('data/regions.json').then(r => r.json()),
+  fetch('data/labels50.bin.gz').then(r => r.arrayBuffer()).then(gunzipMaybe),
+  new GLTFLoader().loadAsync('data/brain.glb'),
+]);
+const S = META.scale_per_um;
+const [APc, DVc, MLc] = META.center_um_ap_dv_ml;
+const [NA, ND, NM] = META.labels50.shape_ap_dv_ml;
+const VU = META.labels50.voxel_um;
+const B = META.bounds;   // scene half-extents
+
+// scene (x,y,z) <-> CCF um.  x = (MLc-ML)S, y = (DVc-DV)S, z = (APc-AP)S
+const toCCF = (x, y, z) => [APc - z/S, DVc - y/S, MLc - x/S];
+const labelAt = (i, j, k) => (i < 0 || j < 0 || k < 0 || i >= NA || j >= ND || k >= NM) ? 0 : LAB[(i*ND + j)*NM + k];
+function regionAt(x, y, z) {   // finest listed region label (1-based), 0 = outside
+  const [ap, dv, ml] = toCCF(x, y, z);
+  return labelAt(Math.floor(ap/VU), Math.floor(dv/VU), Math.floor(ml/VU));
+}
+
+/* ============================================================
+   Region hierarchy: 0 root, level-1 divisions, level-2 subregions
+   ============================================================ */
+const RM = META.regions;                 // RM[i].index === i + 1
+const NREG = RM.length + 1;              // label values 0..NREG-1
+const ROOT = 0;
+const parentOf = i => RM[i].parent - 1;  // -1 for root
+const divOf = i => RM[i].level === 2 ? parentOf(i) : i;
+const CHILDREN = RM.map(() => []);
+RM.forEach((r, i) => { if (r.level === 2) CHILDREN[parentOf(i)].push(i); });
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+const rname = r => r.level === 2
+  ? (REGION_NAMES[state.lang]?.[r.acronym] ?? cap(r.name))
+  : (I18N[state.lang]['region.'+r.acronym+'.name'] ?? I18N.en['region.'+r.acronym+'.name'] ?? r.name);
+const rdesc = r => r.level === 2
+  ? t('card.subDesc').replace('{p}', rname(RM[parentOf(RM.indexOf(r))]))
+  : t('region.'+r.acronym+'.desc');
+
+// Which division is "open" (showing its subregions) for the current selection
+const expanded = () => state.sel == null || RM[state.sel].level === 0 ? -1 : divOf(state.sel);
+const isShown = i => RM[i].level === 0 || (RM[i].level === 1 ? i !== expanded() || !CHILDREN[i].length : parentOf(i) === expanded());
+const inSel = d => state.sel == null || state.sel === ROOT || d === state.sel || (d >= 0 && parentOf(d) === state.sel);
+// finest label -> region index to display at the current drill-down level
+const DISP = new Int16Array(NREG);
+function updateDisp() {
+  const ex = expanded();
+  DISP[0] = -1;
+  for (let L = 1; L < NREG; L++) {
+    const i = L - 1;
+    DISP[L] = RM[i].level === 2 && parentOf(i) !== ex ? parentOf(i) : i;
+  }
+}
+updateDisp();
+
+/* ============================================================
+   Synthetic channel model on real anatomy (stand-in for registered OME-Zarr)
+   ============================================================ */
+const CHANNELS = [
+  { name:'DAPI',             kind:'nuclear', color:[0.32,0.50,1.00], gain:1.3, on:true  },
+  { name:'NeuN',             kind:'protein', color:[0.25,0.88,0.55], gain:1.5, on:false },
+  { name:'GFAP',             kind:'protein', color:[1.00,0.70,0.15], gain:1.6, on:true  },
+  { name:'α2,6-Sia (SNA)',   kind:'glycan',  color:[1.00,0.32,0.86], gain:1.5, on:true  },
+  { name:'Core Fuc (AAL)',   kind:'glycan',  color:[0.20,0.84,1.00], gain:1.6, on:false },
+  { name:'High-Man (ConA)',  kind:'glycan',  color:[1.00,0.38,0.30], gain:1.6, on:false },
+];
+const NC = CHANNELS.length;
+const REV = [0, 0.3, 0.6, 0.7, 0.25, 0.5];   // fraction of the aging effect reversed by treatment
+const COND = { young:{a:0,t:0}, aged:{a:1,t:0}, treated:{a:1,t:1} };
+const COND_KEYS = ['young','aged','treated'];
+const hex = c => '#' + c.color.map(v => Math.round(v*255).toString(16).padStart(2,'0')).join('');
+
+//                     DAPI  NeuN  GFAP  SNA   Fuc   Man          aging effect (added at aged)
+const PROFILES = {
+  root:          { base:[.50, .20, .20, .25, .20, .25], age:[0, 0, .10, -.04, .04, .10] },
+  Isocortex:     { base:[.55, .70, .14, .36, .24, .30], age:[0, -.06, .14, -.06, .04, .12] },
+  OLF:           { base:[.75, .55, .18, .46, .30, .34], age:[0, -.04, .10, -.08, .03, .10] },
+  HPF:           { base:[.70, .60, .18, .62, .24, .30], age:[0, -.16, .46, -.32, .05, .12] },
+  CTXsp:         { base:[.55, .50, .16, .34, .26, .30], age:[0, -.05, .12, -.06, .04, .10] },
+  STR:           { base:[.55, .46, .14, .30, .50, .28], age:[0, -.06, .12, -.04, .36, .10] },
+  PAL:           { base:[.45, .30, .26, .24, .34, .26], age:[0, -.04, .16, -.04, .14, .10] },
+  TH:            { base:[.55, .50, .18, .30, .26, .42], age:[0, -.05, .14, -.05, .05, .18] },
+  HY:            { base:[.60, .40, .30, .42, .24, .30], age:[0, -.05, .22, -.08, .04, .10] },
+  MB:            { base:[.50, .40, .24, .28, .26, .30], age:[0, -.04, .14, -.04, .05, .10] },
+  P:             { base:[.45, .30, .36, .22, .30, .28], age:[0, -.03, .16, -.03, .06, .10] },
+  MY:            { base:[.45, .30, .36, .22, .30, .28], age:[0, -.03, .16, -.03, .06, .10] },
+  CB:            { base:[.90, .62, .18, .30, .22, .46], age:[0, -.08, .12, -.14, .04, .10] },
+  'fiber tracts':{ base:[.30, .05, .50, .14, .20, .22], age:[0, 0, .22, -.02, .05, .16] },
+  VS:            { base:[.05, .02, .05, .04, .04, .04], age:[0, 0, 0, 0, 0, 0] },
+  // hand-tuned subregions; others inherit their division's profile with a small deterministic jitter
+  DG:            { base:[.98, .78, .16, .72, .22, .30], age:[0, -.20, .50, -.38, .05, .12] },
+  CA1:           { base:[.78, .72, .16, .66, .24, .30], age:[0, -.22, .48, -.36, .05, .12] },
+  CA3:           { base:[.74, .66, .18, .58, .24, .32], age:[0, -.14, .40, -.28, .05, .12] },
+  MOB:           { base:[.95, .50, .20, .50, .30, .34], age:[0, -.04, .14, -.10, .03, .10] },
+  HEM:           { base:[.95, .64, .16, .30, .22, .48], age:[0, -.08, .12, -.14, .04, .10] },
+  VERM:          { base:[.95, .64, .18, .30, .22, .48], age:[0, -.08, .14, -.16, .04, .10] },
+  CBN:           { base:[.45, .55, .28, .26, .26, .36], age:[0, -.06, .18, -.06, .05, .12] },
+  CP:            { base:[.55, .48, .14, .30, .54, .28], age:[0, -.06, .12, -.04, .40, .10] },
+  SCH:           { base:[.80, .50, .30, .50, .24, .30], age:[0, -.06, .26, -.10, .04, .10] },
+};
+const hash01 = s => { let h = 2166136261; for (const ch of s) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967295; };
+const BASE = new Float32Array(NREG*NC), AGE = new Float32Array(NREG*NC), TIS = new Uint8Array(NREG);
+RM.forEach((r, i) => {
+  let p = PROFILES[r.acronym];
+  if (!p) {
+    const q = PROFILES[RM[divOf(i)].acronym] || PROFILES.root;
+    p = r.level === 2
+      ? { base:q.base.map((v, c) => v*(0.8 + 0.4*hash01(r.acronym + c))), age:q.age.map((v, c) => v*(0.7 + 0.6*hash01(r.acronym + 'a' + c))) }
+      : q;
+  }
+  BASE.set(p.base, r.index*NC); AGE.set(p.age, r.index*NC);
+  TIS[r.index] = RM[divOf(i)].acronym === 'VS' ? 0 : 1;   // ventricles render as voids
+});
+
+const N = 32, G = new Float32Array(N*N*N);
+{ let s = 7; for (let i = 0; i < G.length; i++) { s = (s*16807) % 2147483647; G[i] = s/2147483647; } }
+function vnoise(x, y, z) {
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+  const xf = x-xi, yf = y-yi, zf = z-zi;
+  const u = xf*xf*(3-2*xf), v = yf*yf*(3-2*yf), w = zf*zf*(3-2*zf);
+  const x0 = ((xi%N)+N)%N, y0 = ((yi%N)+N)%N, z0 = ((zi%N)+N)%N;
+  const x1 = (x0+1)%N, y1 = (y0+1)%N, z1 = (z0+1)%N;
+  const g = (a,b,c) => G[a + N*(b + N*c)];
+  const c00 = g(x0,y0,z0)*(1-u) + g(x1,y0,z0)*u, c10 = g(x0,y1,z0)*(1-u) + g(x1,y1,z0)*u;
+  const c01 = g(x0,y0,z1)*(1-u) + g(x1,y0,z1)*u, c11 = g(x0,y1,z1)*(1-u) + g(x1,y1,z1)*u;
+  return ((c00*(1-v) + c10*v)*(1-w) + (c01*(1-v) + c11*v)*w);
+}
+const smooth = (a, b, x) => { const k = Math.min(1, Math.max(0, (x-a)/(b-a))); return k*k*(3-2*k); };
+const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+
+// Condition-independent parts of a sample: blended base/age profiles and texture
+const PB = new Float32Array(NC), PA = new Float32Array(NC), PT = new Float32Array(NC);
+function sampleParts(x, y, z) {
+  const [ap, dv, ml] = toCCF(x, y, z);
+  const a = ap/VU - 0.5, d = dv/VU - 0.5, m = ml/VU - 0.5;
+  const a0 = Math.floor(a), d0 = Math.floor(d), m0 = Math.floor(m);
+  const fa = a-a0, fd = d-d0, fm = m-m0;
+  PB.fill(0); PA.fill(0); let tis = 0;
+  for (let c = 0; c < 8; c++) {
+    const L = labelAt(a0 + (c&1), d0 + ((c>>1)&1), m0 + ((c>>2)&1));
+    if (!TIS[L]) continue;
+    const w = ((c&1) ? fa : 1-fa) * ((c&2) ? fd : 1-fd) * ((c&4) ? fm : 1-fm);
+    tis += w;
+    for (let ch = 0; ch < NC; ch++) { PB[ch] += BASE[L*NC+ch]*w; PA[ch] += AGE[L*NC+ch]*w; }
+  }
+  if (tis < 0.5) return tis;
+  for (let ch = 0; ch < NC; ch++) { PB[ch] /= tis; PA[ch] /= tis; }
+  const xr = 0.74*x + 0.52*y + 0.42*z, yr = -0.6*x + 0.78*y + 0.17*z, zr = -0.3*x - 0.35*y + 0.89*z;
+  const nuc = smooth(0.66, 0.78, 0.65*vnoise(xr*46+3, yr*46, zr*46) + 0.35*vnoise(yr*83, zr*83+9, xr*83));
+  const fib = 0.6*vnoise(xr*11+11, yr*11+5, zr*11) + 0.4*vnoise(zr*27, xr*27+4, yr*27);
+  const low = vnoise(xr*3+20, yr*3, zr*3+7);
+  PT[0] = 0.12 + 1.1*nuc; PT[1] = 0.3 + 0.9*nuc; PT[2] = 0.35 + 0.9*fib*fib*1.6;
+  PT[3] = 0.72 + 0.5*low; PT[4] = 0.72 + 0.5*low; PT[5] = 0.75 + 0.4*fib;
+  return tis;
+}
+function partsToCond(cond, out) {
+  for (let ch = 0; ch < NC; ch++) {
+    const e = cond.a * (1 - cond.t * REV[ch]);
+    out[ch] = clamp01((PB[ch] + e*PA[ch]) * PT[ch] * 0.75);
+  }
+}
+function sample(x, y, z, cond, out) {
+  const tis = sampleParts(x, y, z);
+  if (tis < 0.5) { out.fill(0); return tis; }
+  partsToCond(cond, out);
+  return tis;
+}
+
+// Per-region means per condition (sparse voxel grid) → info cards & 3D coloring
+const STATS = RM.map(() => ({}));
+const STAT_MAX = new Array(NC).fill(0), STAT_MIN = new Array(NC).fill(Infinity);
+{
+  const STEP = 3, tmp = new Float32Array(NC);
+  const sum = Object.fromEntries(COND_KEYS.map(k => [k, RM.map(() => new Float64Array(NC))]));
+  const cnt = new Array(RM.length).fill(0);
+  for (let i = 0; i < NA; i += STEP) for (let j = 0; j < ND; j += STEP) for (let m = 0; m < NM; m += STEP) {
+    const L = LAB[(i*ND + j)*NM + m]; if (!L || !TIS[L]) continue;
+    const ap = (i+0.5)*VU, dv = (j+0.5)*VU, ml = (m+0.5)*VU;
+    if (sampleParts((MLc-ml)*S, (DVc-dv)*S, (APc-ap)*S) < 0.5) continue;
+    const r = L - 1, targets = [ROOT];
+    if (r !== ROOT) targets.push(r);
+    if (RM[r].level === 2) targets.push(parentOf(r));
+    for (const k of COND_KEYS) {
+      partsToCond(COND[k], tmp);
+      for (const g of targets) for (let c = 0; c < NC; c++) sum[k][g][c] += tmp[c];
+    }
+    for (const g of targets) cnt[g]++;
+  }
+  const order = RM.map((_, i) => i).sort((a, b) => RM[a].level - RM[b].level);   // parents first, for fallbacks
+  for (const r of order) for (const k of COND_KEYS) {
+    STATS[r][k] = cnt[r] ? Array.from(sum[k][r], v => v / cnt[r]) : (STATS[Math.max(0, parentOf(r))][k] || new Array(NC).fill(0)).slice();
+    if (r !== ROOT && TIS[r+1]) STATS[r][k].forEach((v, c) => { STAT_MAX[c] = Math.max(STAT_MAX[c], v); STAT_MIN[c] = Math.min(STAT_MIN[c], v); });
+  }
+}
+
+/* ============================================================
+   3D scene
+   ============================================================ */
+const canvas = $('#gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.localClippingEnabled = true;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(32, 1, 0.05, 100);
+const HOME = new THREE.Vector3(3.3, 2.7, 6.2);
+camera.position.copy(HOME);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true; controls.dampingFactor = 0.08;
+controls.minDistance = 2.0; controls.maxDistance = 14;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x3a3a48, 1.2));
+const key = new THREE.DirectionalLight(0xffffff, 1.7); key.position.set(3, 5, 4); scene.add(key);
+const rim = new THREE.DirectionalLight(0x9fb4ff, 0.9); rim.position.set(-4, -2, -3); scene.add(rim);
+
+// clipPlane keeps the part behind the section; ghostPlane keeps the part that was cut away
+const clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+const ghostPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+const meshByName = {};
+GLTF.scene.traverse(o => { if (o.isMesh) meshByName[o.name] = meshByName[o.name] || o; if (o.isMesh && o.parent?.name) meshByName[o.parent.name] = meshByName[o.parent.name] || o; });
+const NEUTRAL = new THREE.Color('#a8a296');
+const REGIONS = RM.map((r, i) => {
+  const isRoot = r.level === 0;
+  const color = isRoot ? new THREE.Color('#d8d2c6') : new THREE.Color(r.color).lerp(NEUTRAL, 0.22);
+  const mesh = meshByName['r' + r.index];
+  if (!mesh) console.warn('missing mesh for', r.acronym);
+  const mat = new THREE.MeshStandardMaterial({
+    color, roughness:0.5, metalness:0.04, transparent:true, opacity:0,
+    clippingPlanes:[clipPlane], side: isRoot ? THREE.DoubleSide : THREE.FrontSide, depthWrite:!isRoot,
+  });
+  mesh.material = mat;
+  mesh.geometry.computeVertexNormals();
+  mesh.renderOrder = isRoot ? 2 : 1;
+  mesh.visible = false;
+  const ghostMat = new THREE.MeshLambertMaterial({
+    color, transparent:true, opacity:0, depthWrite:false, clippingPlanes:[ghostPlane],
+    side: isRoot ? THREE.DoubleSide : THREE.FrontSide,
+  });
+  const ghost = new THREE.Mesh(mesh.geometry, ghostMat);
+  ghost.renderOrder = 3; ghost.visible = false;
+  const sRGB = {}; color.getRGB(sRGB, THREE.SRGBColorSpace);
+  return { ...r, key:r.acronym, i, mesh, mat, ghost, ghostMat, base:color, rgb:[sRGB.r, sRGB.g, sRGB.b],
+           center:new THREE.Vector3(...r.centroid), targetColor:color.clone(), targetEmissive:new THREE.Color(0) };
+});
+REGIONS.forEach(r => {
+  r.mesh.removeFromParent(); r.mesh.position.set(0, 0, 0); r.mesh.rotation.set(0, 0, 0); r.mesh.scale.set(1, 1, 1);
+  scene.add(r.mesh); scene.add(r.ghost);
+});
+
+// Section plane carrying a 2D image as a texture: fluorescence (Channels) or atlas colors (Anatomy)
+const sliceCanvas = $('#slice2d');
+const anatCanvas = document.createElement('canvas');
+let texFluor = null, texAnat = null;
+const planeMat = new THREE.MeshBasicMaterial({ side:THREE.DoubleSide, alphaTest:0.5 });
+const planeMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), planeMat);
+const frame = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1)),
+  new THREE.LineBasicMaterial({ color:0xd8b676, transparent:true, opacity:0.7 }));
+planeMesh.add(frame); scene.add(planeMesh);
+const marker = new THREE.Mesh(new THREE.SphereGeometry(0.03, 16, 12), new THREE.MeshBasicMaterial({ color:0xffffff, depthTest:false }));
+marker.renderOrder = 10; marker.visible = false; scene.add(marker);
+function makeTex(c) { const tx = new THREE.CanvasTexture(c); tx.colorSpace = THREE.SRGBColorSpace; return tx; }
+function rebuildTex() {
+  texFluor?.dispose(); texAnat?.dispose();
+  texFluor = makeTex(sliceCanvas); texAnat = makeTex(anatCanvas);
+  setPlaneTex();
+}
+function setPlaneTex() { planeMat.map = state.colorBy === 'channels' ? texFluor : texAnat; planeMat.needsUpdate = true; }
+
+const M = 1.04, E = { x:B.x*M, y:B.y*M, z:B.z*M };
+const AXES = {
+  coronal:   { n:[0,0,-1], ext:B.z, w:2*E.x, h:2*E.y, rot:[0,0,0],          map:(u,v,p)=>[-E.x+2*E.x*u, E.y-2*E.y*v, p], at:p=>[0,0,p], ccf:'AP', toUm:p=>APc-p/S },
+  sagittal:  { n:[-1,0,0], ext:B.x, w:2*E.z, h:2*E.y, rot:[0,Math.PI/2,0],  map:(u,v,p)=>[p, E.y-2*E.y*v, E.z-2*E.z*u], at:p=>[p,0,0], ccf:'ML', toUm:p=>MLc-p/S },
+  horizontal:{ n:[0,-1,0], ext:B.y, w:2*E.x, h:2*E.z, rot:[-Math.PI/2,0,0], map:(u,v,p)=>[-E.x+2*E.x*u, p, -E.z+2*E.z*v], at:p=>[0,p,0], ccf:'DV', toUm:p=>DVc-p/S },
+};
+const planePos = () => state.t * AXES[state.axis].ext * 0.98;
+
+function updatePlane() {
+  const a = AXES[state.axis], p = planePos();
+  planeMesh.scale.set(a.w, a.h, 1);
+  planeMesh.rotation.set(...a.rot);
+  planeMesh.position.set(...a.at(p));
+  clipPlane.normal.set(...a.n);
+  clipPlane.constant = state.clip ? p : 1e3;
+  ghostPlane.normal.set(...a.n).negate();
+  ghostPlane.constant = -p;
+  $('#sliceMeta').textContent = `${t('axis.'+state.axis)} · ${a.ccf} ${(a.toUm(p)/1000).toFixed(2)} mm`;
+}
+
+/* ============================================================
+   2D section: sample → composite (QuPath-style additive channels)
+   ============================================================ */
+const LONG = 340;
+let W = 0, H = 0, vals, youngVals, mask, reg;
+const curCond = { ...COND[state.cond] };
+
+function computeSlice() {
+  const a = AXES[state.axis], p = planePos();
+  const s = LONG / Math.max(a.w, a.h);
+  W = Math.round(a.w*s); H = Math.round(a.h*s);
+  const n = W*H;
+  if (!vals || vals.length !== n*NC) { vals = new Float32Array(n*NC); youngVals = new Float32Array(n*NC); mask = new Uint8Array(n); reg = new Uint8Array(n); }
+  const tmp = new Float32Array(NC);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const [x, y, z] = a.map((i+0.5)/W, (j+0.5)/H, p);
+    const k = j*W + i;
+    reg[k] = regionAt(x, y, z);
+    if (!reg[k]) { mask[k] = 0; continue; }
+    const tis = sampleParts(x, y, z);
+    mask[k] = tis >= 0.5 ? 1 : 0;
+    if (!mask[k]) continue;
+    partsToCond(curCond, tmp); vals.set(tmp, k*NC);
+    if (state.diff) { partsToCond(COND.young, tmp); youngVals.set(tmp, k*NC); }
+  }
+}
+
+const isEdge = (k, i) => {
+  const d = DISP[reg[k]];
+  return reg[k] && ((i > 0 && DISP[reg[k-1]] !== d) || (k >= W && DISP[reg[k-W]] !== d));
+};
+function composeFluor() {
+  if (sliceCanvas.width !== W || sliceCanvas.height !== H) { sliceCanvas.width = W; sliceCanvas.height = H; anatCanvas.width = W; anatCanvas.height = H; rebuildTex(); }
+  const ctx = sliceCanvas.getContext('2d');
+  const img = ctx.createImageData(W, H), d = img.data;
+  const vis = CHANNELS.map((c, i) => c.on ? i : -1).filter(i => i >= 0);
+  const f = state.focus;
+  for (let k = 0; k < W*H; k++) {
+    const i = k % W;
+    const edge = state.outlines && isEdge(k, i);
+    if (!mask[k] && !edge) continue;
+    let r = 0.02, g = 0.022, b = 0.03;
+    if (mask[k]) {
+      if (state.diff) {
+        const dv = vals[k*NC+f] - youngVals[k*NC+f];
+        const m = Math.min(1, Math.abs(dv) / 0.25);
+        const c = dv >= 0 ? [1.0, 0.55, 0.2] : [0.25, 0.75, 1.0];
+        const ctxv = 0.13 * vals[k*NC];
+        r += ctxv + c[0]*m; g += ctxv + c[1]*m; b += ctxv + c[2]*m;
+      } else {
+        for (const c of vis) { const ch = CHANNELS[c], v = Math.min(1, vals[k*NC+c]*ch.gain); r += ch.color[0]*v; g += ch.color[1]*v; b += ch.color[2]*v; }
+      }
+      if (!inSel(DISP[reg[k]])) { r *= 0.28; g *= 0.28; b *= 0.28; }
+    }
+    if (edge) { r = r*0.35 + 0.55; g = g*0.35 + 0.55; b = b*0.35 + 0.55; }
+    const o = k*4;
+    d[o] = Math.min(255, r*255); d[o+1] = Math.min(255, g*255); d[o+2] = Math.min(255, b*255); d[o+3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  if (texFluor) texFluor.needsUpdate = true;
+}
+function composeAnat() {
+  const ctx = anatCanvas.getContext('2d');
+  const img = ctx.createImageData(W, H), d = img.data;
+  for (let k = 0; k < W*H; k++) {
+    if (!reg[k]) continue;
+    const i = k % W, di = DISP[reg[k]];
+    const c = REGIONS[di].rgb;
+    let s = 0.92;
+    if (!inSel(di)) s = 0.32;
+    if (state.outlines && isEdge(k, i)) s *= 0.5;
+    const o = k*4;
+    d[o] = c[0]*s*255; d[o+1] = c[1]*s*255; d[o+2] = c[2]*s*255; d[o+3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  if (texAnat) texAnat.needsUpdate = true;
+}
+function compose() { composeFluor(); composeAnat(); }
+let needSlice = true, needCompose = true;
+
+/* ============================================================
+   Region selection, coloring, info card, region list
+   ============================================================ */
+const DARK = new THREE.Color(0x23262d);
+function regionColor(i) {
+  if (state.colorBy === 'anatomy') return REGIONS[i].base.clone();
+  const st = STATS[i][state.cond];
+  if (state.diff) {
+    const f = state.focus, dv = (st[f] - STATS[i].young[f]) / Math.max(1e-6, STAT_MAX[f] - STAT_MIN[f]);
+    const m = Math.min(1, Math.abs(dv) / 0.5);
+    return DARK.clone().lerp(new THREE.Color().setRGB(...(dv >= 0 ? [1.0, 0.55, 0.2] : [0.25, 0.75, 1.0]), THREE.SRGBColorSpace), m);
+  }
+  // additive composite of every visible channel, each scaled to its range across regions
+  let r = 0.10, g = 0.11, b = 0.13;
+  CHANNELS.forEach((c, ci) => {
+    if (!c.on) return;
+    const v = clamp01((st[ci] - STAT_MIN[ci]) / Math.max(1e-6, STAT_MAX[ci] - STAT_MIN[ci]) * c.gain * 0.6);
+    r += c.color[0]*v; g += c.color[1]*v; b += c.color[2]*v;
+  });
+  return new THREE.Color().setRGB(Math.min(1, r), Math.min(1, g), Math.min(1, b), THREE.SRGBColorSpace);
+}
+function updateColors() {
+  REGIONS.forEach((r, i) => {
+    r.targetColor = regionColor(i);
+    r.targetEmissive = state.sel === i ? r.targetColor.clone().multiplyScalar(0.22) : new THREE.Color(0);
+  });
+}
+const camGoal = { target:new THREE.Vector3(), pos:null };
+function setSel(i) {
+  state.sel = (i == null || i < 0) ? null : i;
+  camGoal.target.copy(state.sel == null || state.sel === ROOT ? new THREE.Vector3() : REGIONS[state.sel].center);
+  updateDisp(); updateColors(); renderCard(); renderRegionList(); needCompose = true;
+}
+function renderCard() {
+  const card = $('#card');
+  if (state.sel == null) { card.classList.add('hidden'); return; }
+  const rg = REGIONS[state.sel];
+  const parentLine = rg.level === 2 ? ` · ${t('card.subOf')} ${rname(REGIONS[parentOf(state.sel)])}` : '';
+  const kids = CHILDREN[state.sel].length;
+  card.innerHTML = `
+    <button class="x" aria-label="close">×</button>
+    <div class="mono">${t('card.eyebrow')} · ${rg.acronym} · Allen ID ${rg.id}${parentLine}</div>
+    <h3>${rname(rg)}</h3>
+    <p class="desc">${rdesc(rg)}</p>
+    <div class="facts mono"><span>${t('card.volume')} ${rg.volume_mm3 < 1 ? rg.volume_mm3.toFixed(2) : rg.volume_mm3.toFixed(1)} mm³</span>${kids ? `<span>${kids} ${t('card.subCount')}</span>` : ''}</div>
+    <div class="legend mono">${COND_KEYS.map(k => `<span><i></i>${t('cond.'+k)}</span>`).join('')}</div>
+    ${CHANNELS.map((c, ci) => {
+      const v = COND_KEYS.map(k => STATS[state.sel][k][ci]);
+      const dv = (v[1]-v[0]) / Math.max(1e-6, v[0]) * 100;
+      return `<div class="statrow ${ci === state.focus ? 'f' : ''}" data-ci="${ci}">
+        <div><div class="cn"><i style="background:${hex(c)}"></i>${c.name}</div>
+        <div class="mono">${t('card.agedVsYoung')} ${dv >= 0 ? '+' : ''}${dv.toFixed(0)}%</div></div>
+        <div class="bars">${v.map((x, k) => `<div class="b ${COND_KEYS[k] === state.cond ? 'cur' : ''}" style="width:${Math.min(100, x/STAT_MAX[ci]*100)}%;--c:${hex(c)}"></div>`).join('')}</div>
+      </div>`;
+    }).join('')}
+    <p class="foot mono">${t('card.foot')}</p>`;
+  card.classList.remove('hidden');
+  card.querySelector('.x').onclick = () => setSel(null);
+  card.querySelectorAll('.statrow').forEach(el => el.onclick = () => setFocus(+el.dataset.ci));
+}
+const chip = (i, extra = '') =>
+  `<button class="rchip ${state.sel === i ? 'on' : ''} ${extra}" data-i="${i}"><i style="background:#${REGIONS[i].base.getHexString()}"></i>${rname(REGIONS[i])}</button>`;
+function renderRegionList() {
+  const ex = expanded();
+  let html = `<div class="regions">${REGIONS.filter(r => r.level < 2).map(r => chip(r.i, r.i === ex && state.sel !== ex ? 'open' : '')).join('')}</div>`;
+  if (ex >= 0 && CHILDREN[ex].length) {
+    html += `<div class="subhead"><span class="mono">${t('regions.sub')} ${rname(REGIONS[ex])}</span>
+      <button class="linkbtn mono" id="subBack">← ${t('regions.back')}</button></div>
+      <div class="regions sub">${CHILDREN[ex].map(i => chip(i)).join('')}</div>`;
+  }
+  $('#regionList').innerHTML = html;
+  document.querySelectorAll('.rchip').forEach(b => b.onclick = () => {
+    const i = +b.dataset.i;
+    setSel(state.sel === i ? (REGIONS[i].level === 2 ? parentOf(i) : null) : i);
+  });
+  $('#subBack')?.addEventListener('click', () => setSel(null));
+}
+
+/* ============================================================
+   Channels panel
+   ============================================================ */
+function renderChannels() {
+  $('#chanList').innerHTML = CHANNELS.map((c, i) => `
+    <div class="chan ${i === state.focus ? 'focus' : ''}" data-i="${i}">
+      <button class="sw ${c.on ? 'on' : ''}" style="--c:${hex(c)}" data-tip="tip.toggle" aria-label="toggle ${c.name}"></button>
+      <div class="cname"><span>${c.name}</span><span class="tag">${t('kind.'+c.kind)}</span></div>
+      <input type="range" min="0.4" max="3" step="0.01" value="${c.gain}" data-tip="tip.gain" aria-label="gain ${c.name}">
+    </div>`).join('');
+  document.querySelectorAll('.chan').forEach(row => {
+    const i = +row.dataset.i;
+    row.onclick = () => setFocus(i);
+    row.querySelector('.sw').onclick = e => { e.stopPropagation(); CHANNELS[i].on = !CHANNELS[i].on; e.currentTarget.classList.toggle('on'); updateColors(); needCompose = true; };
+    const sl = row.querySelector('input');
+    sl.onclick = e => e.stopPropagation();
+    sl.oninput = () => { CHANNELS[i].gain = +sl.value; updateColors(); needCompose = true; };
+  });
+}
+function setFocus(i) {
+  state.focus = i;
+  document.querySelectorAll('.chan').forEach(r => r.classList.toggle('focus', +r.dataset.i === i));
+  renderCard(); updateColors(); needCompose = true;
+}
+function renderColorBy() {
+  const opts = $('#colorBy').options;
+  opts[0].textContent = t('colorBy.anatomy');
+  opts[1].textContent = t('colorBy.channels');
+}
+
+/* ============================================================
+   UI wiring
+   ============================================================ */
+function setCond(k) {
+  state.cond = k;
+  document.querySelectorAll('[data-cond]').forEach(b => b.classList.toggle('on', b.dataset.cond === k));
+  updateColors(); renderCard();
+}
+document.querySelectorAll('[data-cond]').forEach(b => b.onclick = () => setCond(b.dataset.cond));
+document.querySelectorAll('[data-axis]').forEach(b => b.onclick = () => {
+  state.axis = b.dataset.axis;
+  document.querySelectorAll('[data-axis]').forEach(x => x.classList.toggle('on', x === b));
+  updatePlane(); needSlice = true;
+});
+$('#slider').oninput = e => { state.t = +e.target.value; updatePlane(); needSlice = true; };
+$('#clip').onchange = e => { state.clip = e.target.checked; updatePlane(); };
+$('#diff').onchange = e => { state.diff = e.target.checked; needSlice = true; updateColors(); };
+$('#outlines').onchange = e => { state.outlines = e.target.checked; needCompose = true; };
+$('#colorBy').onchange = e => { state.colorBy = e.target.value; setPlaneTex(); updateColors(); };
+$('#reset').onclick = () => { camGoal.pos = HOME.clone(); setSel(null); };
+$('#theme').onclick = () => applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+$('#lang').onchange = e => { state.lang = e.target.value; localStorage.setItem('gba.lang', state.lang); applyI18n(); };
+$('#help').onclick = () => { setView('atlas'); tour(0); };
+addEventListener('keydown', e => {
+  if (state.view !== 'atlas' || e.target.matches('input, select, textarea')) return;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    state.t = Math.max(-1, Math.min(1, state.t + (e.key === 'ArrowRight' ? 0.02 : -0.02)));
+    $('#slider').value = state.t; updatePlane(); needSlice = true;
+  }
+  if (e.key === 'Escape') { if (step >= 0) tour(-1); else setSel(null); }
+});
+
+// Atlas / About views (hash routed so the About page has its own link)
+function setView(v, push = true) {
+  state.view = v;
+  document.body.dataset.view = v;
+  document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+  if (push) history.replaceState(null, '', v === 'about' ? '#about' : location.pathname);
+  if (v === 'about') { tour(-1); $('#about').scrollTop = 0; } else resize();
+}
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = e => { e.preventDefault(); setView(b.dataset.view); });
+addEventListener('hashchange', () => setView(location.hash === '#about' ? 'about' : 'atlas', false));
+
+function applyTheme(th) {
+  state.theme = th; localStorage.setItem('gba.theme', th);
+  document.documentElement.dataset.theme = th;
+  const cs = getComputedStyle(document.documentElement);
+  scene.background = new THREE.Color(cs.getPropertyValue('--scene').trim());
+  frame.material.color.set(cs.getPropertyValue('--accent').trim());
+}
+function applyI18n() {
+  document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : state.lang;
+  $('#lang').value = state.lang;
+  document.querySelectorAll('[data-i18n]').forEach(el => el.textContent = t(el.dataset.i18n));
+  renderChannels(); renderColorBy(); renderCard(); renderRegionList(); updatePlane();
+  $('#readout').textContent = t('readout.idle');
+  if (step >= 0) tour(step);
+}
+
+/* 3D picking + hover */
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+// a click on something already selected drills into the subregion under the cursor
+const drill = (disp, finest) => disp === state.sel && finest >= 0 && RM[finest].level === 2 && parentOf(finest) === disp ? finest : disp;
+function pick(ev, forClick = false) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const pickables = [planeMesh, ...REGIONS.filter(rg => rg.mesh.visible && isShown(rg.i)).map(rg => rg.mesh)];
+  const hits = ray.intersectObjects(pickables, false)
+    .filter(h => h.object === planeMesh || !state.clip || clipPlane.distanceToPoint(h.point) >= -1e-4);
+  for (const h of hits) {
+    if (h.object === planeMesh) {
+      const g = regionAt(h.point.x, h.point.y, h.point.z);
+      if (g) return forClick ? drill(DISP[g], g - 1) : DISP[g];
+      continue;
+    }
+    if (h.object !== REGIONS[ROOT].mesh) return REGIONS.findIndex(rg => rg.mesh === h.object);
+  }
+  return hits.some(h => h.object === REGIONS[ROOT].mesh) ? ROOT : null;
+}
+let down = null;
+canvas.addEventListener('pointerdown', e => down = [e.clientX, e.clientY]);
+canvas.addEventListener('pointerup', e => {
+  if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) setSel(pick(e, true));
+  down = null;
+});
+const hovertag = $('#hovertag');
+let hoverQueued = null;
+canvas.addEventListener('pointermove', e => { hoverQueued = e; });
+function doHover() {
+  const e = hoverQueued; hoverQueued = null;
+  if (e.buttons) { hovertag.style.opacity = 0; return; }
+  const i = pick(e), sr = $('#stage').getBoundingClientRect();
+  canvas.style.cursor = i == null ? 'grab' : 'pointer';
+  if (i == null) { hovertag.style.opacity = 0; return; }
+  hovertag.textContent = `${rname(REGIONS[i])} · ${REGIONS[i].acronym}`;
+  hovertag.style.left = (e.clientX - sr.left) + 'px'; hovertag.style.top = (e.clientY - sr.top) + 'px';
+  hovertag.style.opacity = 1;
+}
+canvas.addEventListener('pointerleave', () => { hoverQueued = null; hovertag.style.opacity = 0; });
+
+/* 2D hover readout + click to select */
+function slicePixel(e) {
+  const r = sliceCanvas.getBoundingClientRect();
+  const s = Math.min(r.width / W, r.height / H);
+  const i = Math.floor((e.clientX - r.left - (r.width - W*s)/2) / s);
+  const j = Math.floor((e.clientY - r.top - (r.height - H*s)/2) / s);
+  return (i < 0 || j < 0 || i >= W || j >= H || !reg[j*W+i]) ? null : [i, j];
+}
+sliceCanvas.addEventListener('pointermove', e => {
+  const px = slicePixel(e);
+  if (!px) { marker.visible = false; $('#readout').textContent = t('readout.idle'); return; }
+  const [i, j] = px, k = j*W + i;
+  const [x, y, z] = AXES[state.axis].map((i+0.5)/W, (j+0.5)/H, planePos());
+  marker.position.set(x, y, z); marker.visible = true;
+  const [ap, dv, ml] = toCCF(x, y, z).map(v => (v/1000).toFixed(2));
+  const name = REGIONS[reg[k]-1].acronym;
+  const chans = !mask[k] ? [] : state.diff
+    ? [`Δ ${CHANNELS[state.focus].name.split(' ')[0]} ${(vals[k*NC+state.focus] - youngVals[k*NC+state.focus]).toFixed(2)}`]
+    : CHANNELS.map((c, ci) => c.on ? `${c.name.split(' ')[0]} ${vals[k*NC+ci].toFixed(2)}` : null).filter(Boolean);
+  $('#readout').textContent = [name, `${ap}/${dv}/${ml}`, ...chans].join(' · ');
+});
+sliceCanvas.addEventListener('pointerleave', () => { marker.visible = false; $('#readout').textContent = t('readout.idle'); });
+sliceCanvas.addEventListener('click', e => {
+  const px = slicePixel(e);
+  if (!px) return setSel(null);
+  const L = reg[px[1]*W + px[0]];
+  setSel(drill(DISP[L], L - 1));
+});
+
+/* Tooltips */
+const tipEl = $('#tip'); let tipTimer;
+document.addEventListener('pointerover', e => {
+  const el = e.target.closest('[data-tip]'); if (!el) return;
+  clearTimeout(tipTimer);
+  tipTimer = setTimeout(() => {
+    tipEl.textContent = t(el.dataset.tip);
+    const r = el.getBoundingClientRect(), tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
+    let top = r.bottom + 8; if (top + th > innerHeight - 8) top = r.top - th - 8;
+    tipEl.style.left = Math.max(8, Math.min(innerWidth - tw - 8, r.left + r.width/2 - tw/2)) + 'px';
+    tipEl.style.top = top + 'px'; tipEl.style.opacity = 1;
+  }, 400);
+});
+document.addEventListener('pointerout', e => {
+  const el = e.target.closest('[data-tip]');
+  if (el && !el.contains(e.relatedTarget)) { clearTimeout(tipTimer); tipEl.style.opacity = 0; }
+});
+
+/* Guided tour */
+const STEPS = [['#stage','explore'], ['#sectionbar','section'], ['#slicePanel','slice'], ['#chanPanel','channels'],
+               ['#regionPanel','regions'], ['#condWrap','conditions'], ['#colorByWrap','colorby'], ['#tools','tools']];
+let step = -1;
+function tour(i) {
+  step = i;
+  const tr = $('#tour');
+  if (i < 0 || i >= STEPS.length) { step = -1; tr.style.display = 'none'; localStorage.setItem('gba.toured', '1'); return; }
+  tr.style.display = 'block';
+  const [sel, k] = STEPS[i];
+  const el = $(sel); el.scrollIntoView?.({ block:'nearest' });
+  const r = el.getBoundingClientRect(), pad = 6;
+  Object.assign(tr.querySelector('.spot').style, { left:(r.left-pad)+'px', top:(r.top-pad)+'px', width:(r.width+2*pad)+'px', height:(r.height+2*pad)+'px' });
+  const pop = tr.querySelector('.pop'), last = i === STEPS.length - 1;
+  pop.innerHTML = `<div class="mono">${i+1} / ${STEPS.length}</div><h3>${t(`tour.${k}.t`)}</h3><p>${t(`tour.${k}.b`)}</p>
+    <div class="btns"><button class="skip">${t('tour.skip')}</button>${i ? `<button class="btn back">${t('tour.back')}</button>` : ''}
+    <button class="btn primary next">${last ? t('tour.done') : t('tour.next')}</button></div>`;
+  pop.querySelector('.skip').onclick = () => tour(-1);
+  pop.querySelector('.next').onclick = () => tour(i + 1);
+  if (i) pop.querySelector('.back').onclick = () => tour(i - 1);
+  const pw = 310, ph = pop.offsetHeight;
+  let left, top;
+  if (r.width > innerWidth * 0.5) { left = r.left + 32; top = r.top + 32; }
+  else if (r.right + 16 + pw < innerWidth) { left = r.right + 16; top = r.top; }
+  else if (r.left - 16 - pw > 0) { left = r.left - 16 - pw; top = r.top; }
+  else { left = r.left + r.width/2 - pw/2; top = r.bottom + 14 + ph < innerHeight ? r.bottom + 14 : r.top - ph - 14; }
+  pop.style.left = Math.max(12, Math.min(innerWidth - pw - 12, left)) + 'px';
+  pop.style.top = Math.max(12, Math.min(innerHeight - ph - 12, top)) + 'px';
+}
+
+/* ============================================================
+   Loop
+   ============================================================ */
+function resize() {
+  const s = $('#stage').getBoundingClientRect();
+  if (!s.width || !s.height) return;
+  renderer.setSize(s.width, s.height, false);
+  camera.aspect = s.width / s.height; camera.updateProjectionMatrix();
+  if (step >= 0) tour(step);
+}
+new ResizeObserver(resize).observe($('#stage'));
+
+function targetOpacity(i) {
+  if (!isShown(i)) return 0;
+  const lvl = RM[i].level, sel = state.sel;
+  if (sel == null) return lvl === 0 ? 0.14 : 0.9;
+  if (lvl === 0) return sel === ROOT ? 0.4 : 0.06;
+  if (sel === ROOT) return 0.5;
+  if (lvl === 1) return sel === i ? 0.96 : 0.09;
+  if (sel === i) return 0.96;                       // level 2: subregion of the open division
+  return RM[sel].level === 1 ? 0.92 : 0.16;
+}
+function frameLoop() {
+  requestAnimationFrame(frameLoop);
+  if (state.view !== 'atlas') return;
+  // smooth condition morph (all brains live in one registered space, so this is a per-voxel blend)
+  const goal = COND[state.cond];
+  if (Math.abs(goal.a - curCond.a) + Math.abs(goal.t - curCond.t) > 1e-3) {
+    curCond.a += (goal.a - curCond.a) * 0.25; curCond.t += (goal.t - curCond.t) * 0.25;
+    if (Math.abs(goal.a - curCond.a) + Math.abs(goal.t - curCond.t) < 6e-3) Object.assign(curCond, goal);
+    needSlice = true;
+  }
+  if (needSlice) { computeSlice(); needSlice = false; needCompose = true; }
+  if (needCompose) { compose(); needCompose = false; }
+  if (hoverQueued) doHover();
+
+  REGIONS.forEach((r, i) => {
+    const isRoot = i === ROOT, o = targetOpacity(i);
+    r.mat.opacity += (o - r.mat.opacity) * 0.12;
+    r.mesh.visible = o > 0 || r.mat.opacity > 0.01;
+    if (!isRoot) r.mat.depthWrite = r.mat.opacity > 0.6;
+    r.mat.color.lerp(r.targetColor, 0.12);
+    r.mat.emissive.lerp(r.targetEmissive, 0.12);
+    // the part cut away by the section stays as a faint, translucent ghost
+    const go = state.clip ? (isRoot ? Math.max(0.09, r.mat.opacity * 0.5) : r.mat.opacity * 0.07) : 0;
+    r.ghostMat.opacity = go;
+    r.ghostMat.color.copy(r.mat.color);
+    r.ghost.visible = state.clip && r.mesh.visible && go > 0.004;
+  });
+  controls.target.lerp(camGoal.target, 0.08);
+  if (camGoal.pos) { camera.position.lerp(camGoal.pos, 0.08); if (camera.position.distanceTo(camGoal.pos) < 0.01) camGoal.pos = null; }
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+/* init */
+applyTheme(state.theme);
+setCond(state.cond);
+document.querySelector('[data-axis="coronal"]').classList.add('on');
+applyI18n();
+updateColors();
+setView(location.hash === '#about' ? 'about' : 'atlas', false);
+resize();
+frameLoop();
+document.body.classList.add('loaded');
+if (!localStorage.getItem('gba.toured') && state.view === 'atlas') setTimeout(() => tour(0), 900);
