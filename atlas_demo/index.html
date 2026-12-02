@@ -120,7 +120,18 @@ aside { border-left:1px solid var(--line); background:var(--panel); overflow:aut
 .panel-h { display:flex; justify-content:space-between; align-items:baseline; gap:10px; margin-bottom:10px; }
 h2 { font-family:"Instrument Serif", Georgia, serif; font-weight:400; font-size:22px; margin:0; }
 .slice-wrap { background:var(--slice); border-radius:12px; border:1px solid var(--line); aspect-ratio:1.3; overflow:hidden; }
-#slice2d { width:100%; height:100%; object-fit:contain; display:block; cursor:crosshair; }
+.slice-wrap { position:relative; }
+#slice2d { width:100%; height:100%; display:block; cursor:zoom-in; }
+#expand { position:absolute; right:8px; top:8px; width:28px; height:28px; border-radius:8px; border:1px solid rgba(255,255,255,.2); background:rgba(15,18,24,.7); color:#e6e8ee; cursor:pointer; display:grid; place-items:center; }
+#expand:hover { border-color:rgba(255,255,255,.5); }
+#big { position:fixed; inset:0; z-index:40; display:none; place-items:center; padding:24px; background:rgba(0,0,0,.6); }
+#big.open { display:grid; }
+.big-box { width:100%; height:100%; min-height:0; display:flex; flex-direction:column; background:var(--panel); border:1px solid var(--line); border-radius:16px; box-shadow:var(--shadow); overflow:hidden; }
+.big-bar { display:flex; align-items:center; gap:14px; padding:10px 16px; flex-wrap:wrap; }
+.big-bar h2 { margin:0; }
+.big-bar .grow { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#bigSlider { width:min(320px, 30vw); }
+#big2d { flex:1; min-height:0; width:100%; display:block; background:var(--slice); cursor:crosshair; touch-action:none; }
 .row { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:10px; min-height:20px; }
 #readout { text-align:right; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .chan { display:grid; grid-template-columns:20px 1fr 96px; align-items:center; gap:10px; padding:7px 8px; border-radius:10px; cursor:pointer; transition:background .15s; }
@@ -274,7 +285,8 @@ figcaption { margin-top:12px; }
   <aside>
     <div class="panel" id="slicePanel">
       <div class="panel-h"><h2 data-i18n="section"></h2><span class="mono" id="sliceMeta"></span></div>
-      <div class="slice-wrap"><canvas id="slice2d"></canvas></div>
+      <div class="slice-wrap"><canvas id="slice2d" tabindex="0" role="button" aria-label="Enlarge"></canvas>
+        <button id="expand" data-tip="tip.expand" aria-label="Enlarge"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 1.5h4v4M12.5 1.5 8 6M5.5 12.5h-4v-4M1.5 12.5 6 8"/></svg></button></div>
       <div class="row">
         <label class="toggle" data-tip="tip.outlines"><input type="checkbox" id="outlines" checked><span data-i18n="outlines"></span></label>
         <span class="mono" id="readout"></span>
@@ -292,6 +304,19 @@ figcaption { margin-top:12px; }
     <div class="credit mono" data-i18n="credit"></div>
   </aside>
 </main>
+
+<div id="big" role="dialog" aria-modal="true" aria-labelledby="bigTitle">
+  <div class="big-box">
+    <div class="big-bar">
+      <h2 id="bigTitle" data-i18n="section"></h2><span class="mono" id="bigMeta"></span><span class="grow"></span>
+      <input type="range" id="bigSlider" min="-1" max="1" step="0.005" value="0.1" data-tip="tip.slider" aria-label="Plane position">
+      <button class="btn" id="bigOut" aria-label="Zoom out">−</button><button class="btn mono" id="bigZoom" aria-label="Reset zoom">100%</button><button class="btn" id="bigIn" aria-label="Zoom in">+</button>
+      <button class="btn" id="bigClose" aria-label="Close">×</button>
+    </div>
+    <canvas id="big2d"></canvas>
+    <div class="big-bar"><span class="mono grow" id="bigReadout"></span><span class="mono" data-i18n="bigHint"></span></div>
+  </div>
+</div>
 
 <section id="about">
   <div class="about-wrap">
@@ -380,7 +405,7 @@ async function unlock() {
   document.getElementById('gate').remove();
   document.querySelector('#loader div').textContent = g('loading');
   if (location.hash === '#about') document.body.dataset.view = 'about';
-  await import('./js/app.js');
+  await import('./js/app.js?v=2');
 }
 if (localStorage.getItem('gba.auth') === HASH) unlock();
 form.addEventListener('submit', async e => {

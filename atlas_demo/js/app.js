@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { I18N, REGION_NAMES } from './i18n.js';
+import { buildContours } from './contours.js?v=2';
+import { I18N, REGION_NAMES } from './i18n.js?v=2';
 
 const $ = s => document.querySelector(s);
 const state = {
@@ -166,7 +167,7 @@ function sampleParts(x, y, z) {
     tis += w;
     for (let ch = 0; ch < NC; ch++) { PB[ch] += BASE[L*NC+ch]*w; PA[ch] += AGE[L*NC+ch]*w; }
   }
-  if (tis < 0.5) return tis;
+  if (tis < 0.02) return tis;
   for (let ch = 0; ch < NC; ch++) { PB[ch] /= tis; PA[ch] /= tis; }
   const xr = 0.74*x + 0.52*y + 0.42*z, yr = -0.6*x + 0.78*y + 0.17*z, zr = -0.3*x - 0.35*y + 0.89*z;
   const nuc = smooth(0.66, 0.78, 0.65*vnoise(xr*46+3, yr*46, zr*46) + 0.35*vnoise(yr*83, zr*83+9, xr*83));
@@ -270,28 +271,31 @@ REGIONS.forEach(r => {
 
 // Section plane carrying a 2D image as a texture: fluorescence (Channels) or atlas colors (Anatomy)
 const sliceCanvas = $('#slice2d');
-const anatCanvas = document.createElement('canvas');
-let texFluor = null, texAnat = null;
-const planeMat = new THREE.MeshBasicMaterial({ side:THREE.DoubleSide, alphaTest:0.5 });
+const texCanvas = document.createElement('canvas');   // image on the cut face
+let planeTex = null;
+const planeMat = new THREE.MeshBasicMaterial({ side:THREE.DoubleSide, alphaTest:0.5, alphaToCoverage:true });
 const planeMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), planeMat);
 const frame = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1)),
   new THREE.LineBasicMaterial({ color:0xd8b676, transparent:true, opacity:0.7 }));
 planeMesh.add(frame); scene.add(planeMesh);
 const marker = new THREE.Mesh(new THREE.SphereGeometry(0.03, 16, 12), new THREE.MeshBasicMaterial({ color:0xffffff, depthTest:false }));
 marker.renderOrder = 10; marker.visible = false; scene.add(marker);
-function makeTex(c) { const tx = new THREE.CanvasTexture(c); tx.colorSpace = THREE.SRGBColorSpace; return tx; }
 function rebuildTex() {
-  texFluor?.dispose(); texAnat?.dispose();
-  texFluor = makeTex(sliceCanvas); texAnat = makeTex(anatCanvas);
-  setPlaneTex();
+  planeTex?.dispose();
+  planeTex = new THREE.CanvasTexture(texCanvas);
+  planeTex.colorSpace = THREE.SRGBColorSpace;
+  planeTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  planeMat.map = planeTex; planeMat.needsUpdate = true;
 }
-function setPlaneTex() { planeMat.map = state.colorBy === 'channels' ? texFluor : texAnat; planeMat.needsUpdate = true; }
 
 const M = 1.04, E = { x:B.x*M, y:B.y*M, z:B.z*M };
 const AXES = {
-  coronal:   { n:[0,0,-1], ext:B.z, w:2*E.x, h:2*E.y, rot:[0,0,0],          map:(u,v,p)=>[-E.x+2*E.x*u, E.y-2*E.y*v, p], at:p=>[0,0,p], ccf:'AP', toUm:p=>APc-p/S },
-  sagittal:  { n:[-1,0,0], ext:B.x, w:2*E.z, h:2*E.y, rot:[0,Math.PI/2,0],  map:(u,v,p)=>[p, E.y-2*E.y*v, E.z-2*E.z*u], at:p=>[p,0,0], ccf:'ML', toUm:p=>MLc-p/S },
-  horizontal:{ n:[0,-1,0], ext:B.y, w:2*E.x, h:2*E.z, rot:[-Math.PI/2,0,0], map:(u,v,p)=>[-E.x+2*E.x*u, p, -E.z+2*E.z*v], at:p=>[0,p,0], ccf:'DV', toUm:p=>DVc-p/S },
+  coronal:   { n:[0,0,-1], ext:B.z, w:2*E.x, h:2*E.y, rot:[0,0,0],          map:(u,v,p)=>[-E.x+2*E.x*u, E.y-2*E.y*v, p], at:p=>[0,0,p], ccf:'AP', toUm:p=>APc-p/S,
+               cols:NM, rows:ND, uv:(c,r)=>[((MLc-c*VU)*S+E.x)/(2*E.x), (E.y-(DVc-r*VU)*S)/(2*E.y)], lab:(c,r,q)=>labelAt(q,r,c) },
+  sagittal:  { n:[-1,0,0], ext:B.x, w:2*E.z, h:2*E.y, rot:[0,Math.PI/2,0],  map:(u,v,p)=>[p, E.y-2*E.y*v, E.z-2*E.z*u], at:p=>[p,0,0], ccf:'ML', toUm:p=>MLc-p/S,
+               cols:NA, rows:ND, uv:(c,r)=>[(E.z-(APc-c*VU)*S)/(2*E.z), (E.y-(DVc-r*VU)*S)/(2*E.y)], lab:(c,r,q)=>labelAt(c,r,q) },
+  horizontal:{ n:[0,-1,0], ext:B.y, w:2*E.x, h:2*E.z, rot:[-Math.PI/2,0,0], map:(u,v,p)=>[-E.x+2*E.x*u, p, -E.z+2*E.z*v], at:p=>[0,p,0], ccf:'DV', toUm:p=>DVc-p/S,
+               cols:NM, rows:NA, uv:(c,r)=>[((MLc-c*VU)*S+E.x)/(2*E.x), ((APc-r*VU)*S+E.z)/(2*E.z)], lab:(c,r,q)=>labelAt(r,q,c) },
 };
 const planePos = () => state.t * AXES[state.axis].ext * 0.98;
 
@@ -304,88 +308,151 @@ function updatePlane() {
   clipPlane.constant = state.clip ? p : 1e3;
   ghostPlane.normal.set(...a.n).negate();
   ghostPlane.constant = -p;
-  $('#sliceMeta').textContent = `${t('axis.'+state.axis)} · ${a.ccf} ${(a.toUm(p)/1000).toFixed(2)} mm`;
+  const meta = `${t('axis.'+state.axis)} · ${a.ccf} ${(a.toUm(p)/1000).toFixed(2)} mm`;
+  $('#sliceMeta').textContent = meta; $('#bigMeta').textContent = meta;
+  $('#slider').value = $('#bigSlider').value = state.t;
 }
 
 /* ============================================================
    2D section: sample → composite (QuPath-style additive channels)
    ============================================================ */
-const LONG = 340;
-let W = 0, H = 0, vals, youngVals, mask, reg;
+// Fluorescence is sampled coarsely while the plane moves, then refined once it stops.
+// Boundaries are vector paths, so they stay sharp at any size.
+const LOW = 260, HIGH = 900, HIGH_OPEN = 1400, TEX_LONG = 1600;
 const curCond = { ...COND[state.cond] };
+let cur = null;          // { W, H, vals, young, mask }
+let job = null, idleSince = 0;
 
-function computeSlice() {
-  const a = AXES[state.axis], p = planePos();
-  const s = LONG / Math.max(a.w, a.h);
-  W = Math.round(a.w*s); H = Math.round(a.h*s);
-  const n = W*H;
-  if (!vals || vals.length !== n*NC) { vals = new Float32Array(n*NC); youngVals = new Float32Array(n*NC); mask = new Uint8Array(n); reg = new Uint8Array(n); }
-  const tmp = new Float32Array(NC);
-  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
-    const [x, y, z] = a.map((i+0.5)/W, (j+0.5)/H, p);
-    const k = j*W + i;
-    reg[k] = regionAt(x, y, z);
-    if (!reg[k]) { mask[k] = 0; continue; }
-    const tis = sampleParts(x, y, z);
-    mask[k] = tis >= 0.5 ? 1 : 0;
-    if (!mask[k]) continue;
-    partsToCond(curCond, tmp); vals.set(tmp, k*NC);
-    if (state.diff) { partsToCond(COND.young, tmp); youngVals.set(tmp, k*NC); }
+function newSlice(long) {
+  const a = AXES[state.axis], s = long / Math.max(a.w, a.h);
+  const W = Math.round(a.w*s), H = Math.round(a.h*s), n = W*H;
+  return { W, H, long, row:0, a, p:planePos(), cond:{ ...curCond }, vals:new Float32Array(n*NC), young:state.diff ? new Float32Array(n*NC) : null, mask:new Uint8Array(n) };
+}
+const rowTmp = new Float32Array(NC);
+function sampleRow(q) {
+  const j = q.row++;
+  for (let i = 0; i < q.W; i++) {
+    const [x, y, z] = q.a.map((i+0.5)/q.W, (j+0.5)/q.H, q.p), k = j*q.W + i;
+    if (sampleParts(x, y, z) < 0.02) continue;    // slightly past the tissue edge; the vector outline trims it
+    q.mask[k] = 1;
+    partsToCond(q.cond, rowTmp); q.vals.set(rowTmp, k*NC);
+    if (q.young) { partsToCond(COND.young, rowTmp); q.young.set(rowTmp, k*NC); }
   }
 }
+function computeSlice() {
+  const q = newSlice(LOW);
+  while (q.row < q.H) sampleRow(q);
+  cur = q; job = null; idleSince = performance.now();
+}
+function refine() {
+  const want = bigOpen() ? HIGH_OPEN : HIGH;
+  if (!cur || cur.long >= want || performance.now() - idleSince < 160) return;
+  if (!job || job.long !== want) job = newSlice(want);
+  const end = performance.now() + 8;
+  while (job.row < job.H && performance.now() < end) sampleRow(job);
+  if (job.row >= job.H) { cur = job; job = null; needCompose = true; }
+}
 
-const isEdge = (k, i) => {
-  const d = DISP[reg[k]];
-  return reg[k] && ((i > 0 && DISP[reg[k-1]] !== d) || (k >= W && DISP[reg[k-W]] !== d));
-};
+const fluorCanvas = document.createElement('canvas');   // colored pixels, before outlines
 function composeFluor() {
-  if (sliceCanvas.width !== W || sliceCanvas.height !== H) { sliceCanvas.width = W; sliceCanvas.height = H; anatCanvas.width = W; anatCanvas.height = H; rebuildTex(); }
-  const ctx = sliceCanvas.getContext('2d');
+  const { W, H, vals, young, mask } = cur;
+  fluorCanvas.width = W; fluorCanvas.height = H;
+  const ctx = fluorCanvas.getContext('2d');
   const img = ctx.createImageData(W, H), d = img.data;
   const vis = CHANNELS.map((c, i) => c.on ? i : -1).filter(i => i >= 0);
-  const f = state.focus;
+  const f = state.focus, diff = state.diff && young;
   for (let k = 0; k < W*H; k++) {
-    const i = k % W;
-    const edge = state.outlines && isEdge(k, i);
-    if (!mask[k] && !edge) continue;
+    if (!mask[k]) continue;
     let r = 0.02, g = 0.022, b = 0.03;
-    if (mask[k]) {
-      if (state.diff) {
-        const dv = vals[k*NC+f] - youngVals[k*NC+f];
-        const m = Math.min(1, Math.abs(dv) / 0.25);
-        const c = dv >= 0 ? [1.0, 0.55, 0.2] : [0.25, 0.75, 1.0];
-        const ctxv = 0.13 * vals[k*NC];
-        r += ctxv + c[0]*m; g += ctxv + c[1]*m; b += ctxv + c[2]*m;
-      } else {
-        for (const c of vis) { const ch = CHANNELS[c], v = Math.min(1, vals[k*NC+c]*ch.gain); r += ch.color[0]*v; g += ch.color[1]*v; b += ch.color[2]*v; }
-      }
-      if (!inSel(DISP[reg[k]])) { r *= 0.28; g *= 0.28; b *= 0.28; }
+    if (diff) {
+      const dv = vals[k*NC+f] - young[k*NC+f];
+      const m = Math.min(1, Math.abs(dv) / 0.25);
+      const c = dv >= 0 ? [1.0, 0.55, 0.2] : [0.25, 0.75, 1.0];
+      const ctxv = 0.13 * vals[k*NC];
+      r += ctxv + c[0]*m; g += ctxv + c[1]*m; b += ctxv + c[2]*m;
+    } else {
+      for (const c of vis) { const ch = CHANNELS[c], v = Math.min(1, vals[k*NC+c]*ch.gain); r += ch.color[0]*v; g += ch.color[1]*v; b += ch.color[2]*v; }
     }
-    if (edge) { r = r*0.35 + 0.55; g = g*0.35 + 0.55; b = b*0.35 + 0.55; }
     const o = k*4;
     d[o] = Math.min(255, r*255); d[o+1] = Math.min(255, g*255); d[o+2] = Math.min(255, b*255); d[o+3] = 255;
   }
   ctx.putImageData(img, 0, 0);
-  if (texFluor) texFluor.needsUpdate = true;
 }
-function composeAnat() {
-  const ctx = anatCanvas.getContext('2d');
-  const img = ctx.createImageData(W, H), d = img.data;
-  for (let k = 0; k < W*H; k++) {
-    if (!reg[k]) continue;
-    const i = k % W, di = DISP[reg[k]];
-    const c = REGIONS[di].rgb;
-    let s = 0.92;
-    if (!inSel(di)) s = 0.32;
-    if (state.outlines && isEdge(k, i)) s *= 0.5;
-    const o = k*4;
-    d[o] = c[0]*s*255; d[o+1] = c[1]*s*255; d[o+2] = c[2]*s*255; d[o+3] = 255;
+
+// Vector paths for the current plane, selection and drill-down level
+let vec = null;
+function updateVectors() {
+  const a = AXES[state.axis];
+  const q = Math.floor(a.toUm(planePos()) / VU), id = [state.axis, q, expanded()].join();
+  if (vec?.id !== id) {
+    const paths = buildContours(a.cols, a.rows, (c, r) => DISP[a.lab(c, r, q)]);
+    const all = paths(i => i), lines = new Path2D();
+    all.forEach(p => lines.addPath(p));
+    const [u0, v0] = a.uv(0, 0), [u1, v1] = a.uv(1, 1);
+    vec = { id, paths, all, lines, tissue:paths(i => TIS[i+1] ? 1 : -1).get(1), u0, v0, du:u1-u0, dv:v1-v0, sel:NaN };
   }
-  ctx.putImageData(img, 0, 0);
-  if (texAnat) texAnat.needsUpdate = true;
+  if (vec.sel !== state.sel) { vec.sel = state.sel; vec.dim = vec.paths(i => inSel(i) ? -1 : 1).get(1); }
 }
-function compose() { composeFluor(); composeAnat(); }
-let needSlice = true, needCompose = true;
+// Draw the section into a w x h pixel box; (ox, oy, zoom) pan and magnify it
+function drawSection(ctx, w, h, mode, linePx, ox = 0, oy = 0) {
+  const grid = () => ctx.setTransform(vec.du*w, 0, 0, vec.dv*h, ox + vec.u0*w, oy + vec.v0*h);
+  const px = 1 / Math.abs(vec.du*w);
+  ctx.lineJoin = 'round';
+  if (mode === 'anat') {
+    grid();
+    for (const [i, p] of vec.all) {
+      const s = (inSel(i) ? 0.92 : 0.32)*255, c = REGIONS[i].rgb;
+      ctx.fillStyle = ctx.strokeStyle = `rgb(${c.map(v => Math.round(v*s)).join()})`;
+      ctx.lineWidth = px; ctx.fill(p); ctx.stroke(p);   // hairline stroke hides antialiasing seams
+    }
+  } else {
+    if (vec.tissue) {
+      ctx.save();
+      grid(); ctx.clip(vec.tissue);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(fluorCanvas, ox, oy, w, h);
+      ctx.restore();
+    }
+    grid();
+    if (vec.dim) { ctx.globalCompositeOperation = 'source-atop'; ctx.fillStyle = 'rgba(0,0,0,.72)'; ctx.fill(vec.dim); ctx.globalCompositeOperation = 'source-over'; }
+  }
+  if (state.outlines) {
+    ctx.lineWidth = linePx*px;
+    ctx.strokeStyle = mode === 'anat' ? 'rgba(0,0,0,.5)' : 'rgba(255,255,255,.62)';
+    ctx.stroke(vec.lines);
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+}
+function fitCanvas(c, w, h) {
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; return true; }
+  c.getContext('2d').clearRect(0, 0, w, h);
+  return false;
+}
+function drawTex() {
+  const a = AXES[state.axis], s = TEX_LONG / Math.max(a.w, a.h), w = Math.round(a.w*s), h = Math.round(a.h*s);
+  if (fitCanvas(texCanvas, w, h) || !planeTex) rebuildTex();
+  drawSection(texCanvas.getContext('2d'), w, h, state.colorBy === 'channels' ? 'fluor' : 'anat', 2.2);
+  planeTex.needsUpdate = true;
+}
+// Section box inside a canvas element, in CSS px
+function fitBox(el) {
+  const a = AXES[state.axis], w = el.clientWidth, h = el.clientHeight, s = Math.min(w/a.w, h/a.h);
+  return { x:(w - a.w*s)/2, y:(h - a.h*s)/2, w:a.w*s, h:a.h*s };
+}
+function drawPanel() {
+  const dpr = Math.min(devicePixelRatio, 2), b = fitBox(sliceCanvas);
+  fitCanvas(sliceCanvas, Math.round(sliceCanvas.clientWidth*dpr), Math.round(sliceCanvas.clientHeight*dpr));
+  if (b.w > 0) drawSection(sliceCanvas.getContext('2d'), b.w*dpr, b.h*dpr, 'fluor', dpr, b.x*dpr, b.y*dpr);
+}
+function drawBig() {
+  if (!bigOpen()) return;
+  const dpr = Math.min(devicePixelRatio, 2), b = bigBox();
+  fitCanvas(bigCanvas, Math.round(bigCanvas.clientWidth*dpr), Math.round(bigCanvas.clientHeight*dpr));
+  if (b.w > 0) drawSection(bigCanvas.getContext('2d'), b.w*dpr, b.h*dpr, 'fluor', 1.3*dpr, b.x*dpr, b.y*dpr);
+}
+function compose() { composeFluor(); updateVectors(); drawTex(); drawPanel(); drawBig(); }
+let needSlice = true, needCompose = true, needPanel = false, needBig = false;
 
 /* ============================================================
    Region selection, coloring, info card, region list
@@ -513,29 +580,29 @@ $('#slider').oninput = e => { state.t = +e.target.value; updatePlane(); needSlic
 $('#clip').onchange = e => { state.clip = e.target.checked; updatePlane(); };
 $('#diff').onchange = e => { state.diff = e.target.checked; needSlice = true; updateColors(); };
 $('#outlines').onchange = e => { state.outlines = e.target.checked; needCompose = true; };
-$('#colorBy').onchange = e => { state.colorBy = e.target.value; setPlaneTex(); updateColors(); };
+$('#colorBy').onchange = e => { state.colorBy = e.target.value; updateColors(); needCompose = true; };
 $('#reset').onclick = () => { camGoal.pos = HOME.clone(); setSel(null); };
 $('#theme').onclick = () => applyTheme(state.theme === 'dark' ? 'light' : 'dark');
 $('#lang').onchange = e => { state.lang = e.target.value; localStorage.setItem('gba.lang', state.lang); applyI18n(); };
 $('#help').onclick = () => { setView('atlas'); tour(0); };
 addEventListener('keydown', e => {
-  if (state.view !== 'atlas' || e.target.matches('input, select, textarea')) return;
+  if (state.view !== 'atlas' || (e.target.matches('input, select, textarea') && !(bigOpen() && e.key === 'Escape'))) return;
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     state.t = Math.max(-1, Math.min(1, state.t + (e.key === 'ArrowRight' ? 0.02 : -0.02)));
-    $('#slider').value = state.t; updatePlane(); needSlice = true;
+    updatePlane(); needSlice = true;
   }
-  if (e.key === 'Escape') { if (step >= 0) tour(-1); else setSel(null); }
+  if (e.key === 'Escape') { if (bigOpen()) closeBig(); else if (step >= 0) tour(-1); else setSel(null); }
 });
 
 // Atlas / About views (hash routed so the About page has its own link)
 function setView(v, push = true) {
   state.view = v;
   document.body.dataset.view = v;
-  document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+  document.querySelectorAll('a[data-view], button[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === v));
   if (push) history.replaceState(null, '', v === 'about' ? '#about' : location.pathname);
-  if (v === 'about') { tour(-1); $('#about').scrollTop = 0; } else resize();
+  if (v === 'about') { closeBig(); tour(-1); $('#about').scrollTop = 0; } else resize();
 }
-document.querySelectorAll('[data-view]').forEach(b => b.onclick = e => { e.preventDefault(); setView(b.dataset.view); });
+document.querySelectorAll('a[data-view], button[data-view]').forEach(b => b.onclick = e => { e.preventDefault(); setView(b.dataset.view); });
 addEventListener('hashchange', () => setView(location.hash === '#about' ? 'about' : 'atlas', false));
 
 function applyTheme(th) {
@@ -550,7 +617,7 @@ function applyI18n() {
   $('#lang').value = state.lang;
   document.querySelectorAll('[data-i18n]').forEach(el => el.textContent = t(el.dataset.i18n));
   renderChannels(); renderColorBy(); renderCard(); renderRegionList(); updatePlane();
-  $('#readout').textContent = t('readout.idle');
+  leaveSection();
   if (step >= 0) tour(step);
 }
 
@@ -596,34 +663,85 @@ function doHover() {
 }
 canvas.addEventListener('pointerleave', () => { hoverQueued = null; hovertag.style.opacity = 0; });
 
-/* 2D hover readout + click to select */
-function slicePixel(e) {
-  const r = sliceCanvas.getBoundingClientRect();
-  const s = Math.min(r.width / W, r.height / H);
-  const i = Math.floor((e.clientX - r.left - (r.width - W*s)/2) / s);
-  const j = Math.floor((e.clientY - r.top - (r.height - H*s)/2) / s);
-  return (i < 0 || j < 0 || i >= W || j >= H || !reg[j*W+i]) ? null : [i, j];
+/* 2D section: small panel and enlarged view (hover readout, zoom, pan, select) */
+const bigCanvas = $('#big2d'), bigEl = $('#big');
+const view = { z:1, x:0, y:0 };             // zoom and pan, CSS px
+function bigOpen() { return bigEl.classList.contains('open'); }
+function bigBox() {
+  const b = fitBox(bigCanvas), cx = bigCanvas.clientWidth/2, cy = bigCanvas.clientHeight/2;
+  return { x:cx + (b.x-cx)*view.z + view.x, y:cy + (b.y-cy)*view.z + view.y, w:b.w*view.z, h:b.h*view.z };
 }
-sliceCanvas.addEventListener('pointermove', e => {
-  const px = slicePixel(e);
-  if (!px) { marker.visible = false; $('#readout').textContent = t('readout.idle'); return; }
-  const [i, j] = px, k = j*W + i;
-  const [x, y, z] = AXES[state.axis].map((i+0.5)/W, (j+0.5)/H, planePos());
-  marker.position.set(x, y, z); marker.visible = true;
-  const [ap, dv, ml] = toCCF(x, y, z).map(v => (v/1000).toFixed(2));
-  const name = REGIONS[reg[k]-1].acronym;
-  const chans = !mask[k] ? [] : state.diff
-    ? [`Δ ${CHANNELS[state.focus].name.split(' ')[0]} ${(vals[k*NC+state.focus] - youngVals[k*NC+state.focus]).toFixed(2)}`]
-    : CHANNELS.map((c, ci) => c.on ? `${c.name.split(' ')[0]} ${vals[k*NC+ci].toFixed(2)}` : null).filter(Boolean);
-  $('#readout').textContent = [name, `${ap}/${dv}/${ml}`, ...chans].join(' · ');
+function openBig() {
+  bigEl.classList.add('open'); resetZoom(); $('#bigClose').focus(); tipEl.style.opacity = 0;
+  needCompose = true;
+}
+function closeBig() { if (!bigOpen()) return; bigEl.classList.remove('open'); leaveSection(); sliceCanvas.focus(); }
+function resetZoom() { view.z = 1; view.x = view.y = 0; zoomed(); }
+function zoomed() {
+  const b = fitBox(bigCanvas), mx = b.w*view.z/2, my = b.h*view.z/2;   // keep part of the section in view
+  view.x = Math.max(-mx, Math.min(mx, view.x)); view.y = Math.max(-my, Math.min(my, view.y));
+  $('#bigZoom').textContent = Math.round(view.z*100) + '%'; needBig = true;
+}
+function zoomAt(f, cx, cy) {
+  const z = Math.max(1, Math.min(12, view.z*f)), k = z/view.z;
+  const ox = cx - bigCanvas.clientWidth/2, oy = cy - bigCanvas.clientHeight/2;
+  view.x = ox - (ox - view.x)*k; view.y = oy - (oy - view.y)*k; view.z = z;
+  if (z === 1) view.x = view.y = 0;
+  zoomed();
+}
+const pointAt = (el, box, e) => {
+  const r = el.getBoundingClientRect(), u = (e.clientX - r.left - box.x)/box.w, v = (e.clientY - r.top - box.y)/box.h;
+  if (u < 0 || v < 0 || u > 1 || v > 1) return null;
+  const pt = AXES[state.axis].map(u, v, planePos()), L = regionAt(...pt);
+  return L ? { pt, L } : null;
+};
+const hv = new Float32Array(NC), hy = new Float32Array(NC);
+function hoverSection(hit) {
+  if (!hit) return leaveSection();
+  marker.position.set(...hit.pt); marker.visible = true;
+  const [ap, dv, ml] = toCCF(...hit.pt).map(v => (v/1000).toFixed(2));
+  const r = REGIONS[hit.L-1], tissue = sample(...hit.pt, curCond, hv) >= 0.5;
+  if (tissue && state.diff) sample(...hit.pt, COND.young, hy);
+  const chans = !tissue ? [] : state.diff
+    ? [`Δ ${CHANNELS[state.focus].name.split(' ')[0]} ${(hv[state.focus] - hy[state.focus]).toFixed(2)}`]
+    : CHANNELS.map((c, ci) => c.on ? `${c.name.split(' ')[0]} ${hv[ci].toFixed(2)}` : null).filter(Boolean);
+  const rest = [`${ap}/${dv}/${ml}`, ...chans].join(' · ');
+  $('#readout').textContent = `${r.acronym} · ${rest}`;
+  $('#bigReadout').textContent = `${rname(r)} (${r.acronym}) · ${rest}`;
+}
+function leaveSection() { marker.visible = false; $('#readout').textContent = t('readout.idle'); $('#bigReadout').textContent = t('readout.idle'); }
+sliceCanvas.addEventListener('pointermove', e => hoverSection(pointAt(sliceCanvas, fitBox(sliceCanvas), e)));
+sliceCanvas.addEventListener('pointerleave', leaveSection);
+sliceCanvas.addEventListener('click', openBig);
+sliceCanvas.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openBig(); } });
+$('#expand').onclick = openBig;
+$('#bigClose').onclick = closeBig;
+bigEl.addEventListener('click', e => { if (e.target === bigEl) closeBig(); });
+$('#bigIn').onclick = () => zoomAt(1.5, bigCanvas.clientWidth/2, bigCanvas.clientHeight/2);
+$('#bigOut').onclick = () => zoomAt(1/1.5, bigCanvas.clientWidth/2, bigCanvas.clientHeight/2);
+$('#bigZoom').onclick = resetZoom;
+$('#bigSlider').oninput = e => { state.t = +e.target.value; updatePlane(); needSlice = true; };
+bigCanvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  const r = bigCanvas.getBoundingClientRect();
+  zoomAt(Math.exp(-e.deltaY*0.0015), e.clientX - r.left, e.clientY - r.top);
+}, { passive:false });
+let drag = null;
+bigCanvas.addEventListener('pointerdown', e => { drag = { x:e.clientX, y:e.clientY, vx:view.x, vy:view.y, moved:false }; bigCanvas.setPointerCapture(e.pointerId); });
+bigCanvas.addEventListener('pointermove', e => {
+  if (drag) {
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (drag.moved || Math.hypot(dx, dy) > 4) { drag.moved = true; view.x = drag.vx + dx; view.y = drag.vy + dy; zoomed(); }
+  } else hoverSection(pointAt(bigCanvas, bigBox(), e));
 });
-sliceCanvas.addEventListener('pointerleave', () => { marker.visible = false; $('#readout').textContent = t('readout.idle'); });
-sliceCanvas.addEventListener('click', e => {
-  const px = slicePixel(e);
-  if (!px) return setSel(null);
-  const L = reg[px[1]*W + px[0]];
-  setSel(drill(DISP[L], L - 1));
+bigCanvas.addEventListener('pointerup', e => {
+  if (drag && !drag.moved) { const h = pointAt(bigCanvas, bigBox(), e); setSel(h ? drill(DISP[h.L], h.L - 1) : null); }
+  drag = null;
 });
+bigCanvas.addEventListener('pointercancel', () => { drag = null; });
+bigCanvas.addEventListener('pointerleave', leaveSection);
+new ResizeObserver(() => { needPanel = true; }).observe(sliceCanvas);
+new ResizeObserver(() => { needBig = true; }).observe(bigCanvas);
 
 /* Tooltips */
 const tipEl = $('#tip'); let tipTimer;
@@ -706,7 +824,10 @@ function frameLoop() {
     needSlice = true;
   }
   if (needSlice) { computeSlice(); needSlice = false; needCompose = true; }
-  if (needCompose) { compose(); needCompose = false; }
+  refine();
+  if (needCompose) { needCompose = needPanel = needBig = false; compose(); }
+  if (needPanel) { needPanel = false; drawPanel(); }
+  if (needBig) { needBig = false; drawBig(); }
   if (hoverQueued) doHover();
 
   REGIONS.forEach((r, i) => {
