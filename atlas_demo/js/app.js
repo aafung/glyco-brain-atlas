@@ -2,15 +2,16 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { buildContours } from './contours.js?v=2';
-import { I18N, REGION_NAMES } from './i18n.js?v=3';
+import { I18N, REGION_NAMES } from './i18n.js?v=4';
 
 const $ = s => document.querySelector(s);
 const state = {
-  cond:'young', diff:false, axis:'coronal', t:0.1, clip:true, sel:null, focus:3,
+  cond:'young', diff:false, axis:'coronal', t:0.1, clip:true, sel:null, path:null, focus:3,
   colorBy:'anatomy', outlines:true, view:'atlas',
   lang: localStorage.getItem('gba.lang') || 'en',
   theme: localStorage.getItem('gba.theme') || 'dark',
 };
+const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const COMPACT = matchMedia('(max-width: 900px), (max-height: 520px)');   // same query as the CSS
 const TOUCH = matchMedia('(hover: none), (pointer: coarse)').matches;     // touch wording for hints
 const t = k => (TOUCH ? I18N[state.lang][k+'.touch'] : null) ?? I18N[state.lang][k] ?? I18N.en[k] ?? k;
@@ -26,11 +27,38 @@ async function gunzipMaybe(buf) {
   }
   return u;
 }
-const [META, LAB, GLTF] = await Promise.all([
-  fetch('data/regions.json').then(r => r.json()),
-  fetch('data/labels50.bin.gz').then(r => r.arrayBuffer()).then(gunzipMaybe),
-  new GLTFLoader().loadAsync('data/brain.glb'),
+// Loading screen: bytes received (after decompression) against the known file sizes
+const FILES = { 'data/brain.glb':8497948, 'data/labels50.bin.gz':465256, 'data/regions.json':29708, 'data/pathways.json':775729 };
+const TOTAL = Object.values(FILES).reduce((a, b) => a + b), got = {};
+function bootProgress(f) {
+  const p = Math.min(1, f);
+  $('#bootBar').style.transform = `scaleX(${p})`; $('#bootPct').textContent = Math.round(p*100) + '%';
+}
+async function load(url) {
+  const res = await fetch(url + '?v=4');
+  if (!res.ok) throw new Error(`${url}: ${res.status}`);
+  const parts = [], rd = res.body.getReader(); let n = 0;
+  for (;;) {
+    const { done, value } = await rd.read(); if (done) break;
+    parts.push(value); n += value.length;
+    got[url] = Math.min(n, FILES[url]);
+    bootProgress(0.92 * Object.values(got).reduce((a, b) => a + b) / TOTAL);
+  }
+  const out = new Uint8Array(n); let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out.buffer;
+}
+const asJSON = b => JSON.parse(new TextDecoder().decode(b));
+const [META, LAB, GLTF, PW] = await Promise.all([
+  load('data/regions.json').then(asJSON),
+  load('data/labels50.bin.gz').then(gunzipMaybe),
+  load('data/brain.glb').then(b => new GLTFLoader().parseAsync(b, 'data/')),
+  load('data/pathways.json').then(asJSON),
 ]);
+// let the screen repaint before each heavy step (timeout too, because hidden tabs get no frames)
+const paint = f => { bootProgress(f); return new Promise(r => { setTimeout(r, 60); requestAnimationFrame(() => setTimeout(r)); }); };
+$('#bootText').textContent = t('building');
+await paint(0.94);
 const S = META.scale_per_um;
 const [APc, DVc, MLc] = META.center_um_ap_dv_ml;
 const [NA, ND, NM] = META.labels50.shape_ap_dv_ml;
@@ -65,8 +93,10 @@ const rdesc = r => r.level === 2
 
 // Which division is "open" (showing its subregions) for the current selection
 const expanded = () => state.sel == null || RM[state.sel].level === 0 ? -1 : divOf(state.sel);
-const isShown = i => RM[i].level === 0 || (RM[i].level === 1 ? i !== expanded() || !CHILDREN[i].length : parentOf(i) === expanded());
-const inSel = d => state.sel == null || state.sel === ROOT || d === state.sel || (d >= 0 && parentOf(d) === state.sel);
+const PATHS = Object.fromEntries(PW.pathways.map(p => [p.key, { ...p, set:new Set([...p.src, ...p.links.map(l => l.t)]) }]));
+const curPath = () => state.path == null ? null : PATHS[state.path];
+const isShown = i => curPath() ? RM[i].level < 2 || curPath().set.has(i) : RM[i].level === 0 || (RM[i].level === 1 ? i !== expanded() || !CHILDREN[i].length : parentOf(i) === expanded());
+const inSel = d => curPath() ? curPath().set.has(d) : state.sel == null || state.sel === ROOT || d === state.sel || (d >= 0 && parentOf(d) === state.sel);
 // finest label -> region index to display at the current drill-down level
 const DISP = new Int16Array(NREG);
 function updateDisp() {
@@ -74,7 +104,7 @@ function updateDisp() {
   DISP[0] = -1;
   for (let L = 1; L < NREG; L++) {
     const i = L - 1;
-    DISP[L] = RM[i].level === 2 && parentOf(i) !== ex ? parentOf(i) : i;
+    DISP[L] = RM[i].level === 2 && parentOf(i) !== ex && !curPath()?.set.has(i) ? parentOf(i) : i;
   }
 }
 updateDisp();
@@ -222,6 +252,7 @@ const STAT_MAX = new Array(NC).fill(0), STAT_MIN = new Array(NC).fill(Infinity);
 /* ============================================================
    3D scene
    ============================================================ */
+await paint(0.97);
 const canvas = $('#gl');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -305,13 +336,15 @@ const AXES = {
 };
 const planePos = () => state.t * AXES[state.axis].ext * 0.98;
 
+const clipOn = () => state.clip && state.path == null;
 function updatePlane() {
   const a = AXES[state.axis], p = planePos();
   planeMesh.scale.set(a.w, a.h, 1);
   planeMesh.rotation.set(...a.rot);
   planeMesh.position.set(...a.at(p));
   clipPlane.normal.set(...a.n);
-  clipPlane.constant = state.clip ? p : 1e3;
+  clipPlane.constant = clipOn() ? p : 1e3;
+  planeMat.visible = state.path == null;     // a pathway needs the whole brain; only the plane's frame stays
   ghostPlane.normal.set(...a.n).negate();
   ghostPlane.constant = -p;
   const meta = `${t('axis.'+state.axis)} · ${a.ccf} ${(a.toUm(p)/1000).toFixed(2)} mm`;
@@ -389,7 +422,7 @@ function composeFluor() {
 let vec = null;
 function updateVectors() {
   const a = AXES[state.axis];
-  const q = Math.floor(a.toUm(planePos()) / VU), id = [state.axis, q, expanded()].join();
+  const q = Math.floor(a.toUm(planePos()) / VU), id = [state.axis, q, expanded(), state.path].join();
   if (vec?.id !== id) {
     const paths = buildContours(a.cols, a.rows, (c, r) => DISP[a.lab(c, r, q)]);
     const all = paths(i => i), lines = new Path2D();
@@ -397,7 +430,8 @@ function updateVectors() {
     const [u0, v0] = a.uv(0, 0), [u1, v1] = a.uv(1, 1);
     vec = { id, paths, all, lines, tissue:paths(i => TIS[i+1] ? 1 : -1).get(1), u0, v0, du:u1-u0, dv:v1-v0, sel:NaN };
   }
-  if (vec.sel !== state.sel) { vec.sel = state.sel; vec.dim = vec.paths(i => inSel(i) ? -1 : 1).get(1); }
+  const selKey = `${state.sel}|${state.path}`;
+  if (vec.sel !== selKey) { vec.sel = selKey; vec.dim = vec.paths(i => inSel(i) ? -1 : 1).get(1); }
 }
 // Draw the section into a w x h pixel box; (ox, oy, zoom) pan and magnify it
 function drawSection(ctx, w, h, mode, linePx, ox = 0, oy = 0) {
@@ -484,15 +518,17 @@ function regionColor(i) {
 function updateColors() {
   REGIONS.forEach((r, i) => {
     r.targetColor = regionColor(i);
-    r.targetEmissive = state.sel === i ? r.targetColor.clone().multiplyScalar(0.22) : new THREE.Color(0);
+    r.targetEmissive = state.sel === i || curPath()?.set.has(i) ? r.targetColor.clone().multiplyScalar(0.22) : new THREE.Color(0);
   });
 }
 const camGoal = { target:new THREE.Vector3(), pos:null };
 function setSel(i) {
-  const had = state.sel;
+  const had = state.sel, hadPath = state.path;
+  state.path = null;
   state.sel = (i == null || i < 0) ? null : i;
   camGoal.target.copy(state.sel == null || state.sel === ROOT ? new THREE.Vector3() : REGIONS[state.sel].center);
   updateDisp(); updateColors(); renderCard(); renderRegionList(); needCompose = true;
+  if (hadPath != null) { camGoal.pos = homePos(); atHome = false; showTraces(); renderPathList(); updatePlane(); }
   const tab = $('aside').dataset.tab;
   if (state.sel == null) { if (tab === 'region') setTab('plane'); }
   else if (state.sel !== had && tab !== 'regions') setTab('region');   // browsing the list keeps the list open
@@ -508,7 +544,8 @@ function placeCard() { $(COMPACT.matches ? 'aside' : '#stage').append($('#card')
 COMPACT.addEventListener('change', placeCard);
 function renderCard() {
   const card = $('#card');
-  $('#tabs [data-tab="region"]').disabled = state.sel == null;
+  $('#tabs [data-tab="region"]').disabled = state.sel == null && state.path == null;
+  if (state.path != null) { renderPathCard(card); return; }
   if (state.sel == null) { card.classList.add('hidden'); return; }
   const rg = REGIONS[state.sel];
   const parentLine = rg.level === 2 ? ` · ${t('card.subOf')} ${rname(REGIONS[parentOf(state.sel)])}` : '';
@@ -550,6 +587,200 @@ function renderRegionList() {
     setSel(state.sel === i ? (REGIONS[i].level === 2 ? parentOf(i) : null) : i);
   });
   $('#subBack')?.addEventListener('click', () => setSel(null));
+}
+
+/* ============================================================
+   Pathways: traced projections from the Allen Mouse Brain Connectivity Atlas
+   ============================================================ */
+const pname = p => t(`pw.${p.key}.name`), acr = i => RM[i].acronym;
+const traceMat = new THREE.ShaderMaterial({
+  uniforms:{ uColor:{ value:new THREE.Color() }, uTime:{ value:0 }, uIn:{ value:0 }, uPick:{ value:-1 } },
+  transparent:true, depthWrite:false,
+  vertexShader:`attribute float along; attribute float phase; attribute float line; varying float vA; varying float vP; varying float vL; varying vec3 vN; varying vec3 vV;
+    void main() { vA = along; vP = phase; vL = line; vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }`,
+  fragmentShader:`uniform vec3 uColor; uniform float uTime, uIn, uPick; varying float vA, vP, vL; varying vec3 vN, vV;
+    void main() {
+      if (vA > uIn) discard;                                            // traces grow from source to target
+      float d = fract(vA - uTime*0.22 - vP), pulse = smoothstep(0.86, 1.0, d);   // a spark travelling towards the target
+      float facing = 0.6 + 0.4*abs(dot(vN, vV));
+      float own = (uPick < 0.0) ? 1.0 : (abs(vL - uPick) < 0.5 ? 1.6 : 0.35);
+      vec3 c = mix(uColor * facing, vec3(1.0), pulse*0.7);
+      gl_FragColor = vec4(c, min(1.0, (0.62 + 0.38*pulse) * own));
+      #include <colorspace_fragment>
+    }`,
+});
+let traces = null, traceLabels = [];
+function traceGeometry(p) {
+  const SIDES = 5, pos = [], nor = [], along = [], phase = [], line = [], idx = [];
+  p.lines.forEach((L, li) => {
+    const pts = [];
+    for (let k = 0; k < L.xyz.length; k += 3) pts.push(new THREE.Vector3((MLc-L.xyz[k+2])*S, (DVc-L.xyz[k+1])*S, (APc-L.xyz[k])*S));
+    const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal'), n = Math.max(16, pts.length*2);
+    const fr = curve.computeFrenetFrames(n, false), ph = hash01(p.key + li), v = new THREE.Vector3(), base = pos.length/3;
+    for (let i = 0; i <= n; i++) {
+      const c = curve.getPointAt(i/n), rad = 0.0075 * (0.45 + 0.55*Math.sin(Math.PI*Math.min(1, 0.15 + i/n)));
+      for (let s = 0; s < SIDES; s++) {
+        const a = s/SIDES*Math.PI*2;
+        v.copy(fr.normals[i]).multiplyScalar(Math.cos(a)).addScaledVector(fr.binormals[i], Math.sin(a));
+        pos.push(c.x + v.x*rad, c.y + v.y*rad, c.z + v.z*rad); nor.push(v.x, v.y, v.z); along.push(i/n); phase.push(ph); line.push(li);
+        if (i < n) { const a0 = base + i*SIDES + s, a1 = base + i*SIDES + (s+1)%SIDES; idx.push(a0, a1, a0+SIDES, a1, a1+SIDES, a0+SIDES); }
+      }
+    }
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  for (const [k, a] of [['along', along], ['phase', phase], ['line', line]]) g.setAttribute(k, new THREE.Float32BufferAttribute(a, 1));
+  g.setIndex(idx);
+  return g;
+}
+function addLabel(text, cls, at, color) {
+  const el = document.createElement('div');
+  el.textContent = text; el.className = cls; el.style.setProperty('--c', color);
+  $('#labels').append(el); traceLabels.push({ el, at, cls });
+}
+// Where the traces end (targets) or start (sources): labels sit there, not at the two-sided region centre
+function endPoint(p, i, isSrc) {
+  const v = new THREE.Vector3(), q = new THREE.Vector3(); let n = 0;
+  for (const L of p.lines) if (L[isSrc ? 's' : 't'] === i) { const k = isSrc ? 0 : L.xyz.length-3; v.add(q.set((MLc-L.xyz[k+2])*S, (DVc-L.xyz[k+1])*S, (APc-L.xyz[k])*S)); n++; }
+  return n ? v.divideScalar(n) : REGIONS[i].center.clone();
+}
+function showTraces() {
+  if (traces) { scene.remove(traces); traces.geometry.dispose(); traces = null; }
+  labelTraces();
+  const p = curPath(); if (!p) return;
+  traces = new THREE.Mesh(traceGeometry(p), traceMat); traces.renderOrder = 5; scene.add(traces);
+  traceMat.uniforms.uColor.value.set(p.color); traceMat.uniforms.uIn.value = 0; traceMat.uniforms.uPick.value = -1;
+}
+function labelTraces() {
+  traceLabels = []; $('#labels').innerHTML = '';
+  const p = curPath(); if (!p) return;
+  for (const i of new Set(p.src)) addLabel(acr(i), 'src mono', endPoint(p, i, true), p.color);
+  for (const i of new Set(p.links.map(l => l.t))) if (!p.src.includes(i) || p.contra) addLabel(acr(i), 'mono', endPoint(p, i, false), p.color);
+  const box = new THREE.Box3();
+  traceLabels.forEach(l => box.expandByPoint(l.at));
+  const top = box.getCenter(new THREE.Vector3()); top.y = box.max.y;
+  addLabel(pname(p), 'pname', top, p.color);
+}
+const proj = new THREE.Vector3();
+// On wide screens the pathway card covers the left of the stage, so the view slides right to clear it
+let shift = 0;
+function slideView() {
+  const want = state.path != null && !COMPACT.matches ? $('#card').offsetWidth + 18 : 0;
+  if (Math.abs(want - shift) < 0.5 && shift === want) return;
+  shift = Math.abs(want - shift) < 0.5 ? want : shift + (want - shift)*0.12;
+  applyShift();
+}
+function applyShift() {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (shift) camera.setViewOffset(w, h, -shift/2, 0, w, h); else camera.clearViewOffset();
+}
+function placeLabels() {
+  const w = canvas.clientWidth, h = canvas.clientHeight, left = shift + 4, done = [];
+  let mx = 0, my = 0, n = 0;                   // region labels move outward from the middle of the bundle
+  for (const l of traceLabels) { l.p = proj.copy(l.at).project(camera).clone(); if (!/pname|trace/.test(l.cls)) { mx += l.p.x; my += l.p.y; n++; } }
+  mx = (mx/n*0.5+0.5)*w; my = (0.5-my/n*0.5)*h;
+  for (const l of traceLabels) {
+    const { el, cls } = l;
+    proj.copy(l.p);
+    const ew = el.offsetWidth, eh = el.offsetHeight;
+    let px = (proj.x*0.5+0.5)*w, py = (0.5-proj.y*0.5)*h;
+    if (cls === 'trace') py += 24;
+    else if (cls === 'pname') { if (COMPACT.matches) { px = w/2; py = h - eh/2 - 2; } else py -= 70; }
+    else { const dx = px - mx, dy = py - my, d = Math.hypot(dx, dy) || 1, o = COMPACT.matches ? 26 : 42; px += dx/d*(o + ew/2); py += (d > 1 ? dy/d : -1)*o; }
+    const x = Math.max(left, Math.min(w - ew - 4, px - ew/2));
+    let y = Math.max(4, Math.min(h - eh - 4, py - eh/2));
+    for (let k = 0; k < 6; k++) {              // step aside for labels already placed
+      const o = done.find(o => x < o.x + o.w + 2 && o.x < x + ew + 2 && y < o.y + o.h + 2 && o.y < y + eh + 2);
+      if (!o) break;
+      y = cls === 'pname' && !COMPACT.matches ? o.y - eh - 3 : o.y + o.h + 3;
+    }
+    done.push({ x, y, w:ew, h:eh });
+    el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+  }
+}
+// Click one trace: which experiment it comes from
+function pickTrace(ev) {
+  if (!traces) return false;
+  const h = traces && ray.intersectObject(traces, false)[0]; if (!h) return false;
+  const p = curPath(), li = traces.geometry.getAttribute('line').getX(h.face.a), L = p.lines[li];
+  traceMat.uniforms.uPick.value = li;
+  traceLabels.filter(l => l.cls === 'trace').forEach(l => l.el.remove());
+  traceLabels = traceLabels.filter(l => l.cls !== 'trace');
+  addLabel(`${acr(L.s)} → ${acr(L.t)} · Allen #${L.e}`, 'trace mono', h.point.clone(), p.color);
+  return true;
+}
+function setPath(k) {
+  const same = state.path === k;
+  setSel(null);
+  if (same) return;
+  state.path = k;
+  updateDisp(); updateColors(); updatePlane(); showTraces(); renderCard(); framePath(); renderRegionList(); renderPathList(); needCompose = true;
+  if ($('aside').dataset.tab !== 'pathways') setTab('region');
+}
+// Turn to the traced (right) hemisphere and frame the traces
+function framePath() {
+  traces.geometry.computeBoundingSphere();
+  const { center, radius } = traces.geometry.boundingSphere;
+  const card = COMPACT.matches ? 0 : $('#card').offsetWidth + 18, fit = Math.min(1, (canvas.clientWidth - card) / canvas.clientHeight);
+  const dist = Math.max(3.4, Math.min(10, 1.35*Math.max(radius, 0.75) / Math.sin(THREE.MathUtils.degToRad(16)) / fit));
+  camGoal.target.copy(center);
+  camGoal.pos = new THREE.Vector3(-4.4, 2.6, 4.0).normalize().multiplyScalar(dist).add(center);
+  atHome = false;
+}
+function renderPathList() {
+  $('#pathList').innerHTML = PW.pathways.map(p => `<button class="rchip ${state.path === p.key ? 'on' : ''}" data-p="${p.key}"><i style="background:${p.color}"></i>${pname(p)}</button>`).join('');
+  document.querySelectorAll('#pathList .rchip').forEach(b => b.onclick = () => setPath(b.dataset.p));
+}
+// Volume-weighted mean of the pathway's regions, per condition and channel
+function pathStats(p) {
+  const ids = [...p.set], vol = ids.reduce((a, i) => a + RM[i].volume_mm3, 0);
+  return Object.fromEntries(COND_KEYS.map(k => [k, CHANNELS.map((_, c) => ids.reduce((a, i) => a + STATS[i][k][c]*RM[i].volume_mm3, 0) / vol)]));
+}
+const pct = v => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(0)}%`;
+function pathInsights(p, st) {
+  const gl = CHANNELS.map((c, i) => c.kind === 'glycan' ? i : -1).filter(i => i >= 0), ids = [...p.set];
+  const rel = c => (st[state.cond][c] / Math.max(1e-6, STATS[ROOT][state.cond][c]) - 1) * 100;
+  const top = gl.slice().sort((a, b) => Math.abs(rel(b)) - Math.abs(rel(a)))[0];
+  let best = null;
+  for (const i of ids) for (const c of gl) { const y = STATS[i].young[c], d = (STATS[i].aged[c] - y) / Math.max(1e-6, y) * 100; if (!best || Math.abs(d) > Math.abs(best.d)) best = { i, c, d }; }
+  const hi = ids.slice().sort((a, b) => STATS[b][state.cond][top] - STATS[a][state.cond][top])[0];
+  const fill = (k, o) => t(k).replace(/\{(\w+)\}/g, (_, x) => o[x]);
+  const out = [fill('pw.ins1', { g:CHANNELS[top].name, d:pct(rel(top)), c:t('cond.'+state.cond) }), fill('pw.ins2', { g:CHANNELS[top].name, r:rname(RM[hi]) }),
+               fill('pw.ins3', { g:CHANNELS[best.c].name, r:rname(RM[best.i]), d:pct(best.d) })];
+  const s = STATS[best.i], moved = s.aged[best.c] - s.young[best.c], back = (s.aged[best.c] - s.treated[best.c]) / moved * 100;
+  if (Math.abs(moved) > 0.01) out.push(fill('pw.ins4', { d:Math.round(back) + '%' }));
+  return out;
+}
+function renderPathCard(card) {
+  const p = curPath(), st = pathStats(p), mx = Math.max(...p.links.map(l => l.density));
+  const scroll = card.scrollTop;
+  card.innerHTML = `
+    <button class="x" aria-label="close">×</button>
+    <div class="mono">${t('pathway')} · ${p.nExp} ${t('pw.exps')}</div>
+    <h3>${pname(p)}</h3>
+    <p class="desc">${t(`pw.${p.key}.desc`)}</p>
+    <h4>${t('pw.route')}</h4>
+    ${p.links.map(l => `<div class="route" style="--c:${p.color}" title="${rname(RM[l.s])} → ${rname(RM[l.t])} (${l.n})"><span>${acr(l.s)} → ${acr(l.t)}</span><div class="bar"><i style="width:${Math.max(2, l.density/mx*100)}%"></i></div><span class="mono">${l.density.toFixed(3)}</span></div>`).join('')}
+    <h4>${t('pw.sig')}</h4>
+    <ul class="ins">${pathInsights(p, st).map(x => `<li>${x}</li>`).join('')}</ul>
+    <div class="legend mono" style="margin-top:10px">${COND_KEYS.map(k => `<span><i></i>${t('cond.'+k)}</span>`).join('')}</div>
+    ${CHANNELS.map((c, ci) => {
+      const v = COND_KEYS.map(k => st[k][ci]), dv = (v[1]-v[0]) / Math.max(1e-6, v[0]) * 100;
+      return `<div class="statrow ${ci === state.focus ? 'f' : ''}" data-ci="${ci}">
+        <div><div class="cn"><i style="background:${hex(c)}"></i>${c.name}</div><div class="mono">${t('card.agedVsYoung')} ${pct(dv)}</div></div>
+        <div class="bars">${v.map((x, k) => `<div class="b ${COND_KEYS[k] === state.cond ? 'cur' : ''}" style="width:${Math.min(100, x/STAT_MAX[ci]*100)}%;--c:${hex(c)}"></div>`).join('')}</div></div>`;
+    }).join('')}
+    <h4>${t('pw.byRegion')} · ${t('cond.'+state.cond)}${state.diff ? ' ' + t('diff') : ''}</h4>
+    <table class="heat"><tr><th></th>${CHANNELS.map(c => `<th title="${c.name}"><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${hex(c)}"></i></th>`).join('')}</tr>
+    ${[...p.set].map(i => `<tr><th title="${rname(RM[i])}">${acr(i)}</th>${CHANNELS.map((c, ci) => {
+      const v = STATS[i][state.cond][ci], d = v - STATS[i].young[ci], f = state.diff ? Math.min(1, Math.abs(d)/0.3) : clamp01(v/STAT_MAX[ci]);
+      const col = state.diff ? (d >= 0 ? '#ff8c33' : '#40bfff') : hex(c);
+      return `<td style="background:color-mix(in srgb, ${col} ${Math.round(8 + f*72)}%, var(--panel-2))" title="${rname(RM[i])} · ${c.name}">${state.diff ? d.toFixed(2) : v.toFixed(2)}</td>`;
+    }).join('')}</tr>`).join('')}</table>
+    <p class="foot mono">${t('pw.foot')}${p.cre ? ' ' + t('pw.cre') : ''}</p>`;
+  card.classList.remove('hidden'); card.scrollTop = scroll;
+  card.querySelector('.x').onclick = () => setSel(null);
+  card.querySelectorAll('.statrow').forEach(el => el.onclick = () => setFocus(+el.dataset.ci));
 }
 
 /* ============================================================
@@ -598,7 +829,7 @@ document.querySelectorAll('[data-axis]').forEach(b => b.onclick = () => {
 });
 $('#slider').oninput = e => { state.t = +e.target.value; updatePlane(); needSlice = true; };
 $('#clip').onchange = e => { state.clip = e.target.checked; updatePlane(); };
-$('#diff').onchange = e => { state.diff = e.target.checked; needSlice = true; updateColors(); };
+$('#diff').onchange = e => { state.diff = e.target.checked; if (curPath()) renderCard(); needSlice = true; updateColors(); };
 $('#outlines').onchange = e => { state.outlines = e.target.checked; needCompose = true; };
 $('#colorBy').onchange = e => { state.colorBy = e.target.value; updateColors(); needCompose = true; };
 $('#reset').onclick = () => { camGoal.pos = homePos(); atHome = true; setSel(null); };
@@ -636,7 +867,7 @@ function applyI18n() {
   document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : state.lang;
   $('#lang').value = state.lang;
   document.querySelectorAll('[data-i18n]').forEach(el => el.textContent = t(el.dataset.i18n));
-  renderChannels(); renderColorBy(); renderCard(); renderRegionList(); updatePlane();
+  renderChannels(); renderColorBy(); renderCard(); renderRegionList(); renderPathList(); labelTraces(); updatePlane();
   leaveSection();
   if (step >= 0) tour(step);
 }
@@ -649,9 +880,10 @@ function pick(ev, forClick = false) {
   const r = canvas.getBoundingClientRect();
   ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ndc, camera);
-  const pickables = [planeMesh, ...REGIONS.filter(rg => rg.mesh.visible && isShown(rg.i)).map(rg => rg.mesh)];
+  const P = curPath();
+  const pickables = [...(P ? [] : [planeMesh]), ...REGIONS.filter(rg => rg.mesh.visible && (P ? P.set.has(rg.i) : isShown(rg.i))).map(rg => rg.mesh)];
   const hits = ray.intersectObjects(pickables, false)
-    .filter(h => h.object === planeMesh || !state.clip || clipPlane.distanceToPoint(h.point) >= -1e-4);
+    .filter(h => h.object === planeMesh || !clipOn() || clipPlane.distanceToPoint(h.point) >= -1e-4);
   for (const h of hits) {
     if (h.object === planeMesh) {
       const g = regionAt(h.point.x, h.point.y, h.point.z);
@@ -671,7 +903,10 @@ canvas.addEventListener('pointerdown', e => {
 });
 canvas.addEventListener('pointerup', e => {
   fingers.delete(e.pointerId);
-  if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < slop(e)) setSel(pick(e, true));
+  if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < slop(e)) {
+    const hit = pick(e, true);               // also aims the ray for pickTrace
+    if (!pickTrace(e)) setSel(hit);
+  }
   down = null;
 });
 canvas.addEventListener('pointercancel', e => { fingers.delete(e.pointerId); down = null; });
@@ -816,7 +1051,7 @@ document.addEventListener('pointerout', e => {
 
 /* Guided tour */
 const STEPS = [['#stage','explore'], ['#sectionbar','section'], ['#slicePanel','slice'], ['#chanPanel','channels'],
-               ['#regionPanel','regions'], ['#condWrap','conditions'], ['#colorByWrap','colorby'], ['#tools','tools']];
+               ['#regionPanel','regions'], ['#pathPanel','pathways'], ['#condWrap','conditions'], ['#colorByWrap','colorby'], ['#tools','tools']];
 let step = -1;
 function tour(i) {
   step = i;
@@ -824,7 +1059,7 @@ function tour(i) {
   if (i < 0 || i >= STEPS.length) { step = -1; tr.style.display = 'none'; localStorage.setItem('gba.toured', '1'); return; }
   tr.style.display = 'block';
   const [sel, k] = STEPS[i];
-  if (COMPACT.matches) { const tab = { '#slicePanel':'plane', '#chanPanel':'channels', '#regionPanel':'regions' }[sel]; if (tab) setTab(tab); }
+  if (COMPACT.matches) { const tab = { '#slicePanel':'plane', '#chanPanel':'channels', '#regionPanel':'regions', '#pathPanel':'pathways' }[sel]; if (tab) setTab(tab); }
   const el = $(sel); el.scrollIntoView?.({ block:'nearest' });
   const r = el.getBoundingClientRect(), pad = 6;
   Object.assign(tr.querySelector('.spot').style, { left:(r.left-pad)+'px', top:(r.top-pad)+'px', width:(r.width+2*pad)+'px', height:(r.height+2*pad)+'px' });
@@ -855,7 +1090,7 @@ function resize() {
   const s = canvas.getBoundingClientRect();
   if (!s.width || !s.height) return;
   renderer.setSize(s.width, s.height, false);
-  camera.aspect = s.width / s.height; camera.updateProjectionMatrix();
+  camera.aspect = s.width / s.height; camera.updateProjectionMatrix(); applyShift();
   if (atHome) camera.position.copy(homePos());
   if (step >= 0) tour(step);
 }
@@ -863,7 +1098,8 @@ new ResizeObserver(resize).observe(canvas);
 
 function targetOpacity(i) {
   if (!isShown(i)) return 0;
-  const lvl = RM[i].level, sel = state.sel;
+  const lvl = RM[i].level, sel = state.sel, P = curPath();
+  if (P) return P.set.has(i) ? 0.3 : lvl === 0 ? 0.07 : 0.035;   // lobes stay see-through so the traces show
   if (sel == null) return lvl === 0 ? 0.14 : 0.9;
   if (lvl === 0) return sel === ROOT ? 0.4 : 0.06;
   if (sel === ROOT) return 0.5;
@@ -896,14 +1132,21 @@ function frameLoop() {
     r.mat.color.lerp(r.targetColor, 0.12);
     r.mat.emissive.lerp(r.targetEmissive, 0.12);
     // the part cut away by the section stays as a faint, translucent ghost
-    const go = state.clip ? (isRoot ? Math.max(0.09, r.mat.opacity * 0.5) : r.mat.opacity * 0.07) : 0;
+    const go = clipOn() ? (isRoot ? Math.max(0.09, r.mat.opacity * 0.5) : r.mat.opacity * 0.07) : 0;
     r.ghostMat.opacity = go;
     r.ghostMat.color.copy(r.mat.color);
-    r.ghost.visible = state.clip && r.mesh.visible && go > 0.004;
+    r.ghost.visible = clipOn() && r.mesh.visible && go > 0.004;
   });
   controls.target.lerp(camGoal.target, 0.08);
   if (camGoal.pos) { camera.position.lerp(camGoal.pos, 0.08); if (camera.position.distanceTo(camGoal.pos) < 0.01) camGoal.pos = null; }
   controls.update();
+  slideView();
+  if (traces) {
+    const u = traceMat.uniforms;
+    u.uTime.value = REDUCED ? 0 : performance.now()/1000;
+    u.uIn.value = REDUCED ? 1 : Math.min(1, u.uIn.value + 0.018);
+    camera.updateMatrixWorld(); placeLabels();
+  }
   renderer.render(scene, camera);
 }
 
@@ -917,5 +1160,6 @@ updateColors();
 setView(location.hash === '#about' ? 'about' : 'atlas', false);
 resize();
 frameLoop();
+bootProgress(1);
 document.body.classList.add('loaded');
 if (!localStorage.getItem('gba.toured') && state.view === 'atlas') setTimeout(() => tour(0), 900);
