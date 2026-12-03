@@ -201,6 +201,110 @@ figcaption { margin-top:12px; }
 
 @media (max-width: 1100px) { .sub { display:none; } main { grid-template-columns:1fr 340px; } #slider { width:150px; } .groups { grid-template-columns:repeat(2, 1fr); } }
 @media (max-width: 760px) { .hero, .creator, .credits { grid-template-columns:1fr; } .hero img { display:none; } }
+/* Compact layout: phones and portrait tablets. The same query is COMPACT in app.js. */
+#tabs { display:none; }
+@media (max-width: 900px), (max-height: 520px) {
+  body { grid-template-rows:auto minmax(0,1fr); height:100dvh; }
+  html { -webkit-text-size-adjust:100%; }
+  header { flex-wrap:wrap; gap:8px; padding:8px 12px; }
+  .sub { display:none; }
+  .brand { margin-right:auto; }
+  .center { order:3; width:100%; flex-wrap:wrap; justify-content:center; gap:6px 12px; }
+  body[data-view="about"] .center { display:none; }
+  .tools { gap:6px; min-width:0; }
+  .icon { width:38px; height:38px; }
+  .seg button { padding:8px 12px; }
+  select, .gate-row input { font-size:16px; }          /* below 16px iOS zooms in when the field is focused */
+  main { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) minmax(0,42%); }
+  #stage { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; }
+  #gl { min-height:0; touch-action:none; }
+  #dock { position:static; transform:none; max-width:none; gap:4px; padding:0 10px 8px; align-items:stretch; }
+  .hint { white-space:normal; font-size:10px; }
+  #sectionbar { flex-wrap:wrap; gap:8px 12px; padding:8px 10px; border-radius:14px; justify-content:space-between; }
+  #sectionbar .seg button { padding:7px 10px; }
+  #slider { flex:1; width:auto; min-width:120px; height:32px; order:3; }
+  #sectionbar .toggle { order:4; }
+  #colorByWrap { right:10px; top:8px; padding:4px 8px; }
+  #colorByWrap select { padding:4px 6px; }
+  .badge { right:auto; left:12px; top:10px; width:128px; padding:0; font-size:9.5px; border:0; }
+  aside { border-left:0; border-top:1px solid var(--line); min-height:0; overscroll-behavior:contain; }
+  #tabs { display:flex; position:sticky; top:0; z-index:2; background:var(--panel); border-bottom:1px solid var(--line); }
+  #tabs button { flex:1; min-width:0; min-height:44px; padding:4px; border:0; border-bottom:2px solid transparent; background:none; color:var(--muted); font-size:13px; cursor:pointer; }
+  #tabs button.on { color:var(--text); border-bottom-color:var(--accent); }
+  #tabs button:disabled { opacity:.35; }
+  aside > .panel, aside > #card, aside > .credit { display:none; border-bottom:0; }
+  aside[data-tab="plane"] > #slicePanel, aside[data-tab="channels"] > #chanPanel,
+  aside[data-tab="regions"] > #regionPanel, aside[data-tab="region"] > #card { display:block; }
+  aside[data-tab="regions"] > .credit { display:block; }
+  aside > .panel { padding:12px 14px; }
+  aside > #card { position:relative; inset:auto; width:auto; max-height:none; border:0; border-radius:0; box-shadow:none; background:none; backdrop-filter:none; -webkit-backdrop-filter:none; transform:none; }
+  #card .x { width:38px; height:38px; }
+  .slice-wrap { max-height:25dvh; width:100%; }
+  #expand { width:38px; height:38px; }
+  #readout { white-space:normal; }
+  .chan { grid-template-columns:32px 1fr minmax(96px,34%); padding:6px 8px; }
+  .chan input { width:100%; height:32px; }
+  .sw { width:26px; height:26px; }
+  .rchip { padding:8px 12px; }
+  .linkbtn { padding:8px 0; }
+  #big { padding:0; }
+  .big-box { border-radius:0; border:0; }
+  .big-bar { gap:8px; padding:8px 12px; }
+  .big-bar .btn { min-width:40px; min-height:40px; }
+  #bigTitle, #bigMeta { flex:none; }
+  #bigSlider { flex:1; width:auto; min-width:100px; height:32px; }
+  .big-bar .mono.grow { white-space:normal; flex-basis:100%; }
+  .pop { width:min(310px, calc(100vw - 24px)); }
+  .pop .btn, .pop .skip { min-height:40px; }
+  .about-wrap { padding:32px 20px 56px; }
+  .hero, .creator, figure, .ack, .credits { padding-top:32px; padding-bottom:32px; }
+  .creator, .credits { gap:20px; }
+}
+@media (max-width: 480px) { .brand h1 { display:none; } #nav button { padding:8px 6px; font-size:13px; } header { padding:8px 10px; } .brand { gap:0; } .mark { width:28px; height:28px; } .tools { gap:4px; } .tools .icon { width:34px; height:34px; flex:none; } #lang { padding:6px 0 6px 6px; max-width:88px; } .center { flex-wrap:wrap; } .center .seg button { padding:8px 9px; font-size:13px; } .center .toggle { font-size:13px; } .groups { gap:22px 14px; } .ack h3 { font-size:40px; } }
+/* short portrait screens: phone browsers with their toolbars showing */
+@media (max-width: 900px) and (max-height: 700px) and (orientation: portrait) {
+  main { grid-template-rows:minmax(0,1fr) minmax(0,38%); }
+  .hint { display:none; }
+  header { padding:5px 10px; gap:4px; }
+  #sectionbar { padding:5px 10px; gap:4px 10px; }
+  #sectionbar .seg button { padding:6px 9px; }
+  aside > .panel { padding:8px 14px; }
+  .panel-h { margin-bottom:6px; }
+}
+@media (max-width: 360px) {
+  #colorByWrap .mono { display:none; }
+  #sectionbar .seg button { padding:6px; font-size:12px; }
+  #sectionbar .btn, #sectionbar .toggle { font-size:12px; }
+  .center .seg button { padding:7px 6px; font-size:12px; }
+  .center .toggle { font-size:12px; gap:5px; }
+  #tabs button { font-size:12px; }
+}
+/* phone on its side: brain left, panel right */
+@media (max-height: 520px) and (orientation: landscape) {
+  header { padding:4px 12px; }
+  .brand h1 { display:none; }
+  .center { order:0; width:auto; flex-wrap:nowrap; }
+  header { gap:6px; }
+  .center { gap:8px; }
+  .center .seg button, #nav button { padding:6px 7px; font-size:12px; }
+  .center .toggle { font-size:12px; gap:5px; }
+  .panel-h h2 { font-size:18px; white-space:nowrap; }
+  #tabs button { font-size:12px; }
+  .seg button { padding:6px 9px; font-size:13px; }
+  .icon { width:34px; height:34px; flex:none; }
+  main { grid-template-columns:minmax(0,1fr) minmax(250px,35%); grid-template-rows:minmax(0,1fr); }
+  aside { border-left:1px solid var(--line); border-top:0; }
+  .hint, .badge { display:none; }
+  #sectionbar { padding:4px 10px; gap:4px 8px; }
+  #sectionbar .seg button { padding:6px 8px; font-size:12px; }
+  #sectionbar .toggle { font-size:13px; }
+  #sectionbar .btn { padding:5px 10px; font-size:13px; }
+  #slider { min-width:70px; }
+  #lang { max-width:92px; padding:5px 4px; }
+  .slice-wrap { max-height:none; }
+  .big-bar { flex-wrap:nowrap; padding:4px 12px; }
+  .big-bar .mono.grow { flex-basis:auto; }
+}
 </style>
 <script type="importmap">
 { "imports": {
@@ -282,7 +386,13 @@ figcaption { margin-top:12px; }
     </div>
   </section>
 
-  <aside>
+  <aside data-tab="plane">
+    <div id="tabs">
+      <button data-tab="plane" data-i18n="tab.plane"></button>
+      <button data-tab="channels" data-i18n="channels"></button>
+      <button data-tab="regions" data-i18n="regions"></button>
+      <button data-tab="region" data-i18n="tab.region" disabled></button>
+    </div>
     <div class="panel" id="slicePanel">
       <div class="panel-h"><h2 data-i18n="section"></h2><span class="mono" id="sliceMeta"></span></div>
       <div class="slice-wrap"><canvas id="slice2d" tabindex="0" role="button" aria-label="Enlarge"></canvas>
@@ -389,7 +499,7 @@ figcaption { margin-top:12px; }
 <script type="module">
 // Soft password gate for a static site. It keeps casual visitors out of the page, but the files
 // themselves are still public on a static host. See DEPLOY.md for real access control.
-import { I18N } from './js/i18n.js';
+import { I18N } from './js/i18n.js?v=3';
 const HASH = '44ade8511b4f272b0b3ccc68104ec2624cf03b7f6a404e7de2bbbc3fbbfb92f8';   // sha256 of the password
 const lang = localStorage.getItem('gba.lang') || 'en';
 const g = k => I18N[lang]?.[k] ?? I18N.en[k];
@@ -405,7 +515,7 @@ async function unlock() {
   document.getElementById('gate').remove();
   document.querySelector('#loader div').textContent = g('loading');
   if (location.hash === '#about') document.body.dataset.view = 'about';
-  await import('./js/app.js?v=2');
+  await import('./js/app.js?v=3');
 }
 if (localStorage.getItem('gba.auth') === HASH) unlock();
 form.addEventListener('submit', async e => {

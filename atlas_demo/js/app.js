@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { buildContours } from './contours.js?v=2';
-import { I18N, REGION_NAMES } from './i18n.js?v=2';
+import { I18N, REGION_NAMES } from './i18n.js?v=3';
 
 const $ = s => document.querySelector(s);
 const state = {
@@ -11,7 +11,9 @@ const state = {
   lang: localStorage.getItem('gba.lang') || 'en',
   theme: localStorage.getItem('gba.theme') || 'dark',
 };
-const t = k => I18N[state.lang][k] ?? I18N.en[k] ?? k;
+const COMPACT = matchMedia('(max-width: 900px), (max-height: 520px)');   // same query as the CSS
+const TOUCH = matchMedia('(hover: none), (pointer: coarse)').matches;     // touch wording for hints
+const t = k => (TOUCH ? I18N[state.lang][k+'.touch'] : null) ?? I18N[state.lang][k] ?? I18N.en[k] ?? k;
 document.querySelectorAll('[data-i18n]').forEach(el => el.textContent = t(el.dataset.i18n));
 
 /* ============================================================
@@ -58,7 +60,7 @@ const rname = r => r.level === 2
   ? (REGION_NAMES[state.lang]?.[r.acronym] ?? cap(r.name))
   : (I18N[state.lang]['region.'+r.acronym+'.name'] ?? I18N.en['region.'+r.acronym+'.name'] ?? r.name);
 const rdesc = r => r.level === 2
-  ? t('card.subDesc').replace('{p}', rname(RM[parentOf(RM.indexOf(r))]))
+  ? t('card.subDesc').replace('{p}', rname(RM[r.parent - 1]))
   : t('region.'+r.acronym+'.desc');
 
 // Which division is "open" (showing its subregions) for the current selection
@@ -227,10 +229,14 @@ renderer.localClippingEnabled = true;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(32, 1, 0.05, 100);
 const HOME = new THREE.Vector3(3.3, 2.7, 6.2);
+// narrow stages need more distance to fit the whole brain
+const homePos = () => HOME.clone().multiplyScalar(Math.max(COMPACT.matches ? 0.8 : 1, Math.min(2, (COMPACT.matches ? 1.05 : 1.25) / camera.aspect)));
+let atHome = true;
 camera.position.copy(HOME);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true; controls.dampingFactor = 0.08;
-controls.minDistance = 2.0; controls.maxDistance = 14;
+controls.minDistance = 2.0; controls.maxDistance = 18;
+controls.addEventListener('start', () => { atHome = false; camGoal.pos = null; });
 scene.add(new THREE.HemisphereLight(0xffffff, 0x3a3a48, 1.2));
 const key = new THREE.DirectionalLight(0xffffff, 1.7); key.position.set(3, 5, 4); scene.add(key);
 const rim = new THREE.DirectionalLight(0x9fb4ff, 0.9); rim.position.set(-4, -2, -3); scene.add(rim);
@@ -483,12 +489,26 @@ function updateColors() {
 }
 const camGoal = { target:new THREE.Vector3(), pos:null };
 function setSel(i) {
+  const had = state.sel;
   state.sel = (i == null || i < 0) ? null : i;
   camGoal.target.copy(state.sel == null || state.sel === ROOT ? new THREE.Vector3() : REGIONS[state.sel].center);
   updateDisp(); updateColors(); renderCard(); renderRegionList(); needCompose = true;
+  const tab = $('aside').dataset.tab;
+  if (state.sel == null) { if (tab === 'region') setTab('plane'); }
+  else if (state.sel !== had && tab !== 'regions') setTab('region');   // browsing the list keeps the list open
 }
+// Compact layout: the side panel becomes tabs, and the region card moves into it
+function setTab(k) {
+  $('aside').dataset.tab = k;
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === k));
+  $('aside').scrollTop = 0;
+}
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+function placeCard() { $(COMPACT.matches ? 'aside' : '#stage').append($('#card')); if (step >= 0) tour(step); }
+COMPACT.addEventListener('change', placeCard);
 function renderCard() {
   const card = $('#card');
+  $('#tabs [data-tab="region"]').disabled = state.sel == null;
   if (state.sel == null) { card.classList.add('hidden'); return; }
   const rg = REGIONS[state.sel];
   const parentLine = rg.level === 2 ? ` · ${t('card.subOf')} ${rname(REGIONS[parentOf(state.sel)])}` : '';
@@ -581,7 +601,7 @@ $('#clip').onchange = e => { state.clip = e.target.checked; updatePlane(); };
 $('#diff').onchange = e => { state.diff = e.target.checked; needSlice = true; updateColors(); };
 $('#outlines').onchange = e => { state.outlines = e.target.checked; needCompose = true; };
 $('#colorBy').onchange = e => { state.colorBy = e.target.value; updateColors(); needCompose = true; };
-$('#reset').onclick = () => { camGoal.pos = HOME.clone(); setSel(null); };
+$('#reset').onclick = () => { camGoal.pos = homePos(); atHome = true; setSel(null); };
 $('#theme').onclick = () => applyTheme(state.theme === 'dark' ? 'light' : 'dark');
 $('#lang').onchange = e => { state.lang = e.target.value; localStorage.setItem('gba.lang', state.lang); applyI18n(); };
 $('#help').onclick = () => { setView('atlas'); tour(0); };
@@ -643,14 +663,21 @@ function pick(ev, forClick = false) {
   return hits.some(h => h.object === REGIONS[ROOT].mesh) ? ROOT : null;
 }
 let down = null;
-canvas.addEventListener('pointerdown', e => down = [e.clientX, e.clientY]);
+const fingers = new Set();                  // a second finger means pinch, never a tap
+const slop = e => e.pointerType === 'touch' ? 12 : 5;
+canvas.addEventListener('pointerdown', e => {
+  if (e.isPrimary) fingers.clear();
+  fingers.add(e.pointerId); down = fingers.size === 1 ? [e.clientX, e.clientY] : null;
+});
 canvas.addEventListener('pointerup', e => {
-  if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) setSel(pick(e, true));
+  fingers.delete(e.pointerId);
+  if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < slop(e)) setSel(pick(e, true));
   down = null;
 });
+canvas.addEventListener('pointercancel', e => { fingers.delete(e.pointerId); down = null; });
 const hovertag = $('#hovertag');
 let hoverQueued = null;
-canvas.addEventListener('pointermove', e => { hoverQueued = e; });
+canvas.addEventListener('pointermove', e => { if (e.pointerType !== 'touch') hoverQueued = e; });
 function doHover() {
   const e = hoverQueued; hoverQueued = null;
   if (e.buttons) { hovertag.style.opacity = 0; return; }
@@ -709,7 +736,7 @@ function hoverSection(hit) {
   $('#readout').textContent = `${r.acronym} · ${rest}`;
   $('#bigReadout').textContent = `${rname(r)} (${r.acronym}) · ${rest}`;
 }
-function leaveSection() { marker.visible = false; $('#readout').textContent = t('readout.idle'); $('#bigReadout').textContent = t('readout.idle'); }
+function leaveSection() { marker.visible = false; $('#readout').textContent = t('readout.idle'); $('#bigReadout').textContent = TOUCH ? '' : t('readout.idle'); }
 sliceCanvas.addEventListener('pointermove', e => hoverSection(pointAt(sliceCanvas, fitBox(sliceCanvas), e)));
 sliceCanvas.addEventListener('pointerleave', leaveSection);
 sliceCanvas.addEventListener('click', openBig);
@@ -726,26 +753,52 @@ bigCanvas.addEventListener('wheel', e => {
   const r = bigCanvas.getBoundingClientRect();
   zoomAt(Math.exp(-e.deltaY*0.0015), e.clientX - r.left, e.clientY - r.top);
 }, { passive:false });
-let drag = null;
-bigCanvas.addEventListener('pointerdown', e => { drag = { x:e.clientX, y:e.clientY, vx:view.x, vy:view.y, moved:false }; bigCanvas.setPointerCapture(e.pointerId); });
+let drag = null, pinch = null;
+const touches = new Map();                  // pointerId -> [x, y]
+const startDrag = (x, y, moved) => { drag = { x, y, vx:view.x, vy:view.y, moved }; };
+function pinchState() {
+  const [p, q] = [...touches.values()], r = bigCanvas.getBoundingClientRect();
+  return { d:Math.max(1, Math.hypot(p[0]-q[0], p[1]-q[1])), x:(p[0]+q[0])/2 - r.left, y:(p[1]+q[1])/2 - r.top };
+}
+bigCanvas.addEventListener('pointerdown', e => {
+  if (e.isPrimary) touches.clear();
+  touches.set(e.pointerId, [e.clientX, e.clientY]); bigCanvas.setPointerCapture(e.pointerId);
+  if (touches.size === 2) { drag = null; pinch = pinchState(); }
+  else if (touches.size === 1) { pinch = null; startDrag(e.clientX, e.clientY, false); }
+});
 bigCanvas.addEventListener('pointermove', e => {
-  if (drag) {
+  if (touches.has(e.pointerId)) touches.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pinch && touches.size === 2) {
+    const n = pinchState();
+    view.x += n.x - pinch.x; view.y += n.y - pinch.y;
+    zoomAt(n.d / pinch.d, n.x, n.y); pinch = n;
+  } else if (drag) {
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    if (drag.moved || Math.hypot(dx, dy) > 4) { drag.moved = true; view.x = drag.vx + dx; view.y = drag.vy + dy; zoomed(); }
-  } else hoverSection(pointAt(bigCanvas, bigBox(), e));
+    if (drag.moved || Math.hypot(dx, dy) > (e.pointerType === 'touch' ? 10 : 4)) { drag.moved = true; view.x = drag.vx + dx; view.y = drag.vy + dy; zoomed(); }
+  } else if (e.pointerType !== 'touch') hoverSection(pointAt(bigCanvas, bigBox(), e));
 });
+function endTouch(e) {
+  touches.delete(e.pointerId); drag = null;
+  if (pinch && touches.size === 1) startDrag(...[...touches.values()][0], true);   // carry on panning with the other finger
+  if (touches.size < 2) pinch = null;
+}
 bigCanvas.addEventListener('pointerup', e => {
-  if (drag && !drag.moved) { const h = pointAt(bigCanvas, bigBox(), e); setSel(h ? drill(DISP[h.L], h.L - 1) : null); }
-  drag = null;
+  if (drag && !drag.moved) {
+    const h = pointAt(bigCanvas, bigBox(), e);
+    setSel(h ? drill(DISP[h.L], h.L - 1) : null);
+    if (e.pointerType === 'touch') hoverSection(h);
+  }
+  endTouch(e);
 });
-bigCanvas.addEventListener('pointercancel', () => { drag = null; });
-bigCanvas.addEventListener('pointerleave', leaveSection);
+bigCanvas.addEventListener('pointercancel', endTouch);
+bigCanvas.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') leaveSection(); });
 new ResizeObserver(() => { needPanel = true; }).observe(sliceCanvas);
 new ResizeObserver(() => { needBig = true; }).observe(bigCanvas);
 
 /* Tooltips */
 const tipEl = $('#tip'); let tipTimer;
 document.addEventListener('pointerover', e => {
+  if (e.pointerType === 'touch') return;
   const el = e.target.closest('[data-tip]'); if (!el) return;
   clearTimeout(tipTimer);
   tipTimer = setTimeout(() => {
@@ -771,6 +824,7 @@ function tour(i) {
   if (i < 0 || i >= STEPS.length) { step = -1; tr.style.display = 'none'; localStorage.setItem('gba.toured', '1'); return; }
   tr.style.display = 'block';
   const [sel, k] = STEPS[i];
+  if (COMPACT.matches) { const tab = { '#slicePanel':'plane', '#chanPanel':'channels', '#regionPanel':'regions' }[sel]; if (tab) setTab(tab); }
   const el = $(sel); el.scrollIntoView?.({ block:'nearest' });
   const r = el.getBoundingClientRect(), pad = 6;
   Object.assign(tr.querySelector('.spot').style, { left:(r.left-pad)+'px', top:(r.top-pad)+'px', width:(r.width+2*pad)+'px', height:(r.height+2*pad)+'px' });
@@ -781,9 +835,12 @@ function tour(i) {
   pop.querySelector('.skip').onclick = () => tour(-1);
   pop.querySelector('.next').onclick = () => tour(i + 1);
   if (i) pop.querySelector('.back').onclick = () => tour(i - 1);
-  const pw = 310, ph = pop.offsetHeight;
+  const pw = pop.offsetWidth, ph = pop.offsetHeight;
   let left, top;
-  if (r.width > innerWidth * 0.5) { left = r.left + 32; top = r.top + 32; }
+  if (COMPACT.matches) {                    // put the text on the half the highlight leaves free
+    left = (innerWidth - pw)/2; top = r.top + r.height/2 > innerHeight/2 ? 12 : innerHeight - ph - 12;
+    if (innerWidth > innerHeight) { left = r.left + r.width/2 > innerWidth/2 ? 12 : innerWidth - pw - 12; top = (innerHeight - ph)/2; }
+  } else if (r.width > innerWidth * 0.5) { left = r.left + 32; top = r.top + 32; }
   else if (r.right + 16 + pw < innerWidth) { left = r.right + 16; top = r.top; }
   else if (r.left - 16 - pw > 0) { left = r.left - 16 - pw; top = r.top; }
   else { left = r.left + r.width/2 - pw/2; top = r.bottom + 14 + ph < innerHeight ? r.bottom + 14 : r.top - ph - 14; }
@@ -795,13 +852,14 @@ function tour(i) {
    Loop
    ============================================================ */
 function resize() {
-  const s = $('#stage').getBoundingClientRect();
+  const s = canvas.getBoundingClientRect();
   if (!s.width || !s.height) return;
   renderer.setSize(s.width, s.height, false);
   camera.aspect = s.width / s.height; camera.updateProjectionMatrix();
+  if (atHome) camera.position.copy(homePos());
   if (step >= 0) tour(step);
 }
-new ResizeObserver(resize).observe($('#stage'));
+new ResizeObserver(resize).observe(canvas);
 
 function targetOpacity(i) {
   if (!isShown(i)) return 0;
@@ -852,6 +910,7 @@ function frameLoop() {
 /* init */
 applyTheme(state.theme);
 setCond(state.cond);
+placeCard(); setTab('plane');
 document.querySelector('[data-axis="coronal"]').classList.add('on');
 applyI18n();
 updateColors();
