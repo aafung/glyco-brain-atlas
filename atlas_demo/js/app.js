@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { buildContours } from './contours.js?v=2';
-import { I18N, REGION_NAMES } from './i18n.js?v=4';
+import { I18N, REGION_NAMES } from './i18n.js?v=9';
 
 const $ = s => document.querySelector(s);
 const state = {
@@ -35,7 +35,7 @@ function bootProgress(f) {
   $('#bootBar').style.transform = `scaleX(${p})`; $('#bootPct').textContent = Math.round(p*100) + '%';
 }
 async function load(url) {
-  const res = await fetch(url + '?v=4');
+  const res = await fetch(url + '?v=9');
   if (!res.ok) throw new Error(`${url}: ${res.status}`);
   const parts = [], rd = res.body.getReader(); let n = 0;
   for (;;) {
@@ -112,7 +112,7 @@ updateDisp();
 /* ============================================================
    Synthetic channel model on real anatomy (stand-in for registered OME-Zarr)
    ============================================================ */
-const CHANNELS = [
+let CHANNELS = [
   { name:'DAPI',             kind:'nuclear', color:[0.32,0.50,1.00], gain:1.3, on:true  },
   { name:'NeuN',             kind:'protein', color:[0.25,0.88,0.55], gain:1.5, on:false },
   { name:'GFAP',             kind:'protein', color:[1.00,0.70,0.15], gain:1.6, on:true  },
@@ -120,7 +120,8 @@ const CHANNELS = [
   { name:'Core Fuc (AAL)',   kind:'glycan',  color:[0.20,0.84,1.00], gain:1.6, on:false },
   { name:'High-Man (ConA)',  kind:'glycan',  color:[1.00,0.38,0.30], gain:1.6, on:false },
 ];
-const NC = CHANNELS.length;
+const GNC = CHANNELS.length, MAXC = 32;   // glycan channels; buffer size for any layer
+let NC = GNC;
 const REV = [0, 0.3, 0.6, 0.7, 0.25, 0.5];   // fraction of the aging effect reversed by treatment
 const COND = { young:{a:0,t:0}, aged:{a:1,t:0}, treated:{a:1,t:1} };
 const COND_KEYS = ['young','aged','treated'];
@@ -155,7 +156,7 @@ const PROFILES = {
   SCH:           { base:[.80, .50, .30, .50, .24, .30], age:[0, -.06, .26, -.10, .04, .10] },
 };
 const hash01 = s => { let h = 2166136261; for (const ch of s) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967295; };
-const BASE = new Float32Array(NREG*NC), AGE = new Float32Array(NREG*NC), TIS = new Uint8Array(NREG);
+const BASE = new Float32Array(NREG*GNC), AGE = new Float32Array(NREG*GNC), TIS = new Uint8Array(NREG);
 RM.forEach((r, i) => {
   let p = PROFILES[r.acronym];
   if (!p) {
@@ -164,7 +165,7 @@ RM.forEach((r, i) => {
       ? { base:q.base.map((v, c) => v*(0.8 + 0.4*hash01(r.acronym + c))), age:q.age.map((v, c) => v*(0.7 + 0.6*hash01(r.acronym + 'a' + c))) }
       : q;
   }
-  BASE.set(p.base, r.index*NC); AGE.set(p.age, r.index*NC);
+  BASE.set(p.base, r.index*GNC); AGE.set(p.age, r.index*GNC);
   TIS[r.index] = RM[divOf(i)].acronym === 'VS' ? 0 : 1;   // ventricles render as voids
 });
 
@@ -185,7 +186,7 @@ const smooth = (a, b, x) => { const k = Math.min(1, Math.max(0, (x-a)/(b-a))); r
 const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
 
 // Condition-independent parts of a sample: blended base/age profiles and texture
-const PB = new Float32Array(NC), PA = new Float32Array(NC), PT = new Float32Array(NC);
+const PB = new Float32Array(GNC), PA = new Float32Array(GNC), PT = new Float32Array(GNC);
 function sampleParts(x, y, z) {
   const [ap, dv, ml] = toCCF(x, y, z);
   const a = ap/VU - 0.5, d = dv/VU - 0.5, m = ml/VU - 0.5;
@@ -197,10 +198,10 @@ function sampleParts(x, y, z) {
     if (!TIS[L]) continue;
     const w = ((c&1) ? fa : 1-fa) * ((c&2) ? fd : 1-fd) * ((c&4) ? fm : 1-fm);
     tis += w;
-    for (let ch = 0; ch < NC; ch++) { PB[ch] += BASE[L*NC+ch]*w; PA[ch] += AGE[L*NC+ch]*w; }
+    for (let ch = 0; ch < GNC; ch++) { PB[ch] += BASE[L*GNC+ch]*w; PA[ch] += AGE[L*GNC+ch]*w; }
   }
   if (tis < 0.02) return tis;
-  for (let ch = 0; ch < NC; ch++) { PB[ch] /= tis; PA[ch] /= tis; }
+  for (let ch = 0; ch < GNC; ch++) { PB[ch] /= tis; PA[ch] /= tis; }
   const xr = 0.74*x + 0.52*y + 0.42*z, yr = -0.6*x + 0.78*y + 0.17*z, zr = -0.3*x - 0.35*y + 0.89*z;
   const nuc = smooth(0.66, 0.78, 0.65*vnoise(xr*46+3, yr*46, zr*46) + 0.35*vnoise(yr*83, zr*83+9, xr*83));
   const fib = 0.6*vnoise(xr*11+11, yr*11+5, zr*11) + 0.4*vnoise(zr*27, xr*27+4, yr*27);
@@ -210,12 +211,59 @@ function sampleParts(x, y, z) {
   return tis;
 }
 function partsToCond(cond, out) {
-  for (let ch = 0; ch < NC; ch++) {
+  for (let ch = 0; ch < GNC; ch++) {
     const e = cond.a * (1 - cond.t * REV[ch]);
     out[ch] = clamp01((PB[ch] + e*PA[ch]) * PT[ch] * 0.75);
   }
 }
+// Measured volumes (Lipids, Genes): trilinear over the voxels that hold data, NaN where none do
+let estShare = 0;                             // share of the last sample that is estimated, over the visible channels
+function sampleVol(x, y, z, out, sec = null) {
+  estShare = 0;
+  if (sec) return sampleSec(x, y, sec, out);
+  const one = layer.brains && layer.brain !== 'all'; let eAll = 0, wAll = 0;
+  const [ap, dv, ml] = toCCF(x, y, z), [va, vd, vm] = layer.voxel, [na, nd, nm] = layer.shape;
+  const a = ap/va - 0.5, d = dv/vd - 0.5, m = ml/vm - 0.5, a0 = Math.floor(a), d0 = Math.floor(d), m0 = Math.floor(m);
+  for (let ch = 0; ch < NC; ch++) {
+    const V = volOf(CHANNELS[ch]); out[ch] = NaN; if (!V) continue;
+    let s = 0, ws = 0, we = 0;
+    for (let c = 0; c < 8; c++) {
+      const i = a0 + (c&1), j = d0 + ((c>>1)&1), k = m0 + ((c>>2)&1);
+      if (i < 0 || j < 0 || k < 0 || i >= na || j >= nd || k >= nm) continue;
+      const u = V[(i*nd + j)*nm + k]; if (!u) continue;
+      const w = ((c&1) ? a-a0 : 1-a+a0) * ((c&2) ? d-d0 : 1-d+d0) * ((c&4) ? m-m0 : 1-m+m0);
+      if (!one) s += w*(u-1)/254;             // single brains: 1-127 measured, 128-254 estimated between sections
+      else if (u < 128) s += w*(u-1)/126;
+      else if (layer.est) { s += w*(u-128)/126; we += w; }
+      else continue;
+      ws += w;
+    }
+    if (CHANNELS[ch].on) { eAll += we; wAll += ws; }
+    if (ws > 0.35) out[ch] = s/ws;        // mostly outside measured voxels: say nothing
+  }
+  if (wAll) estShare = eAll/wAll;
+}
+// A real section on its own plane, 25 um
+function sampleSec(x, y, sec, out) {
+  const [, dv, ml] = toCCF(x, y, 0), [nd, nm] = layer.secshape, d = dv/25 - 0.5, m = ml/25 - 0.5, d0 = Math.floor(d), m0 = Math.floor(m);
+  for (let ch = 0; ch < NC; ch++) {
+    const V = CHANNELS[ch].secs?.[sec.id]; out[ch] = NaN; if (!(V instanceof Uint8Array)) continue;
+    let s = 0, ws = 0;
+    for (let c = 0; c < 4; c++) {
+      const j = d0 + (c&1), k = m0 + (c>>1); if (j < 0 || k < 0 || j >= nd || k >= nm) continue;
+      const u = V[j*nm + k]; if (!u) continue;
+      const w = ((c&1) ? d-d0 : 1-d+d0) * ((c>>1) ? m-m0 : 1-m+m0); s += w*(u-1)/254; ws += w;
+    }
+    if (ws > 0.35) out[ch] = s/ws;
+  }
+}
+function nearTissue(x, y, z) {
+  const [ap, dv, ml] = toCCF(x, y, z), a = Math.floor(ap/VU - 0.5), d = Math.floor(dv/VU - 0.5), m = Math.floor(ml/VU - 0.5);
+  for (let c = 0; c < 8; c++) if (TIS[labelAt(a + (c&1), d + ((c>>1)&1), m + ((c>>2)&1))]) return true;
+  return false;
+}
 function sample(x, y, z, cond, out) {
+  if (layer.vol) { sampleVol(x, y, z, out, readySec()); return TIS[regionAt(x, y, z)]; }
   const tis = sampleParts(x, y, z);
   if (tis < 0.5) { out.fill(0); return tis; }
   partsToCond(cond, out);
@@ -223,8 +271,8 @@ function sample(x, y, z, cond, out) {
 }
 
 // Per-region means per condition (sparse voxel grid) → info cards & 3D coloring
-const STATS = RM.map(() => ({}));
-const STAT_MAX = new Array(NC).fill(0), STAT_MIN = new Array(NC).fill(Infinity);
+let STATS = RM.map(() => ({}));
+let STAT_MAX = new Array(NC).fill(0), STAT_MIN = new Array(NC).fill(Infinity);
 {
   const STEP = 3, tmp = new Float32Array(NC);
   const sum = Object.fromEntries(COND_KEYS.map(k => [k, RM.map(() => new Float64Array(NC))]));
@@ -248,6 +296,120 @@ const STAT_MAX = new Array(NC).fill(0), STAT_MIN = new Array(NC).fill(Infinity);
     if (r !== ROOT && TIS[r+1]) STATS[r][k].forEach((v, c) => { STAT_MAX[c] = Math.max(STAT_MAX[c], v); STAT_MIN[c] = Math.min(STAT_MIN[c], v); });
   }
 }
+
+// Data layers. Glycans are the synthetic demo; Lipids and Genes are measured public atlases of young adult mice,
+// loaded only when opened (pipeline/build_atlases.py).
+const LAYERS = { glycan:{ key:'glycan', channels:CHANNELS, stats:STATS, max:STAT_MAX, min:STAT_MIN, focus:3 } };
+let layer = LAYERS.glycan, layerJob = 0;
+const getAtlas = async f => { const r = await fetch(`data/atlases/${f}?v=9`); if (!r.ok) throw new Error(`${f}: ${r.status}`); return r; };
+let atlasIndex = null;
+async function buildLayers() {
+  atlasIndex ??= getAtlas('atlases.json').then(r => r.json()).catch(e => { atlasIndex = null; throw e; });
+  for (const L of (await atlasIndex).layers) {
+    if (LAYERS[L.key]) continue;
+    const ch = L.channels.map(c => ({ ...c, kind:L.key, on:!!c.on, gain:L.key === 'lipid' ? 0.6 : 1, color:[1, 3, 5].map(k => parseInt(c.color.slice(k, k+2), 16)/255) }));
+    const stats = RM.map((_, i) => { const v = ch.map(c => c.mean[i] == null ? NaN : (c.mean[i]-c.lo)/(c.hi-c.lo)); return { young:v, aged:v, treated:v }; });
+    const col = c => RM.map((r, i) => r.level && TIS[i+1] ? stats[i].young[c] : NaN).filter(Number.isFinite);
+    LAYERS[L.key] = { key:L.key, vol:true, voxel:L.voxel, shape:L.shape, mice:L.mice, channels:ch, stats, max:ch.map((_, c) => Math.max(...col(c))), min:ch.map((_, c) => Math.min(...col(c))), focus:0,
+      brains:L.brains, brain:L.brains?.[0].key, est:true, snap:true, secshape:L.secshape };
+  }
+}
+const brainOf = L => L.brains?.find(b => b.key === L.brain);
+const volOf = c => { const v = c.vols?.[layer.brain ?? 'all']; return v instanceof Uint8Array ? v : null; };
+// volumes and section images: fetched once, the promise is kept until the bytes replace it
+function fetchInto(store, key, file) {
+  if (store[key] === undefined) store[key] = getAtlas(file).then(r => r.arrayBuffer()).then(gunzipMaybe).then(u => store[key] = u).catch(e => { delete store[key]; throw e; });
+  return store[key];
+}
+function loadVol(c, L = layer) {
+  const i = L.channels.indexOf(c), b = brainOf(L);
+  return fetchInto(c.vols ??= {}, L.brain ?? 'all', b ? b.files[i] : c.file);
+}
+const shownChans = L => L.channels.filter((c, i) => c.on || i === L.focus);
+async function applyBrain() {
+  const L = layer, want = L.brain, msg = $('#layerMsg');
+  msg.textContent = t('layer.loading'); renderBrain();
+  try { await Promise.all(shownChans(L).map(c => loadVol(c, L))); } catch (e) { console.error(e); if (layer === L) msg.textContent = t('layer.fail'); return; }
+  if (layer !== L || L.brain !== want) return;
+  msg.textContent = ''; refreshPlane();
+}
+function refreshPlane() { job = null; updatePlane(); needSlice = true; renderBrain(); }
+// The real section this plane is showing: coronal, one brain, within SNAP um of the section's middle
+const SNAP = 75;
+function activeSec() {
+  const b = layer.brains && layer.snap && state.axis === 'coronal' ? brainOf(layer) : null; if (!b) return null;
+  const ap = AXES.coronal.toUm(planePos()); let best = null;
+  for (const q of b.sections) if (Math.abs(q.ap - ap) <= SNAP && (!best || Math.abs(q.ap - ap) < Math.abs(best.ap - ap))) best = q;
+  return best;
+}
+const secNeeds = q => layer.channels.filter((c, i) => c.on && !q.drop?.includes(i));
+const secReady = q => secNeeds(q).every(c => c.secs?.[q.id] instanceof Uint8Array);
+const readySec = () => { const q = activeSec(); return q && secReady(q) ? q : null; };
+function loadSec(q) {
+  const L = layer, need = secNeeds(q).filter(c => c.secs?.[q.id] === undefined); if (!need.length || q.failed) return;
+  Promise.all(need.map(c => fetchInto(c.secs ??= {}, q.id, `sections/${q.id}_${L.channels.indexOf(c)}.bin.gz`)))
+    .then(() => { if (layer === L && activeSec() === q) refreshPlane(); }, e => { console.error(e); q.failed = true; });
+}
+function stepSec(dir) {
+  const b = brainOf(layer); if (!b) return;
+  const ap = AXES.coronal.toUm(AXES.coronal.ext*0.98*state.t), list = b.sections.map(q => q.ap).sort((x, y) => x - y), now = activeSec()?.ap ?? ap;
+  const to = dir > 0 ? list.find(x => x > now + 1) : list.reverse().find(x => x < now - 1); if (to === undefined) return;
+  if (state.axis !== 'coronal') document.querySelector('[data-axis="coronal"]').click();
+  layer.snap = true; state.t = (APc - to)*S / (AXES.coronal.ext*0.98); refreshPlane();
+}
+function renderBrain() {
+  const row = $('#brainRow'), L = layer; row.hidden = !L.brains;
+  if (!L.brains) return;
+  const one = brainOf(L), c = CHANNELS[state.focus], e = one && c.loo?.[one.key];
+  row.innerHTML = `<label class="mono">${t('brain')} <select id="brainSel">${[...L.brains.map(b => [b.key, t('brain.' + b.key).replace('{n}', b.sections.length)]), ['all', t('brain.all')]].map(([k, n]) => `<option value="${k}" ${k === L.brain ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+    ${one ? `<label class="toggle"><input type="checkbox" id="estOn" ${L.est ? 'checked' : ''}><span>${t('est.toggle')}</span></label>
+    <label class="toggle"><input type="checkbox" id="snapOn" ${L.snap ? 'checked' : ''}><span>${t('snap.toggle')}</span></label>
+    <div class="secnav"><button class="btn" id="secPrev">← ${t('sec.prev')}</button><button class="btn" id="secNext">${t('sec.next')} →</button></div>
+    <p class="note">${t('est.note')}${e ? ' ' + t('est.err').replace('{g}', c.name).replace('{r}', e[0].toFixed(2)).replace('{e}', Math.round(e[1]*100)).replace('{n}', e[2]) : ''}</p>` : ''}`;
+  $('#brainSel').onchange = ev => { L.brain = ev.target.value; applyBrain(); };
+  if (!one) return;
+  $('#estOn').onchange = ev => { L.est = ev.target.checked; refreshPlane(); };
+  $('#snapOn').onchange = ev => { L.snap = ev.target.checked; refreshPlane(); };
+  $('#secPrev').onclick = () => stepSec(-1); $('#secNext').onclick = () => stepSec(1);
+}
+// What the plane is showing, written on the image itself
+function planeTag() {
+  const el = $('#planeTag'), q = activeSec(); let txt = '';
+  if (layer.vol) txt = q && readySec() ? t('tag.real') : q ? t('tag.loading') : brainOf(layer) && layer.est ? t('tag.est') : t('tag.meas');
+  el.textContent = $('#bigTag').textContent = txt; el.hidden = !txt; el.classList.toggle('real', !!(q && readySec()));
+}
+
+async function setLayer(k) {
+  const id = ++layerJob, msg = $('#layerMsg');
+  msg.textContent = ''; markLayer(k);
+  if (k !== 'glycan') {
+    msg.textContent = t('layer.loading');
+    try {
+      await buildLayers();
+      await Promise.all(shownChans(LAYERS[k]).map(c => loadVol(c, LAYERS[k])));
+    } catch (e) { console.error(e); if (id === layerJob) { msg.textContent = t('layer.fail'); markLayer(layer.key); } return; }
+    if (id !== layerJob) return;
+    msg.textContent = '';
+  }
+  layer.focus = state.focus; layer = LAYERS[k];
+  CHANNELS = layer.channels; NC = CHANNELS.length; STATS = layer.stats; STAT_MAX = layer.max; STAT_MIN = layer.min; state.focus = layer.focus;
+  if (layer.vol) { state.diff = false; $('#diff').checked = false; }
+  document.body.classList.toggle('measured', !!layer.vol);      // one age group: the condition controls do not apply
+  document.querySelectorAll('[data-cond], #diff').forEach(b => b.disabled = !!layer.vol);
+  job = null; needSlice = true; updatePlane();
+  renderLayer(); renderChannels(); updateColors(); renderCard(); leaveSection();
+}
+const markLayer = k => document.querySelectorAll('[data-layer]').forEach(b => b.classList.toggle('on', b.dataset.layer === k));
+function renderLayer() {
+  markLayer(layer.key);
+  $('#badge').textContent = t('badge' + (layer.vol ? '.' + layer.key : ''));
+  $('#layerNote').innerHTML = layer.vol ? t('layer.note.' + layer.key) : '';
+  renderBrain();
+}
+// readouts in the source's own units
+const realVal = (c, v) => Number.isFinite(v) ? (layer.vol ? (c.lo + v*(c.hi-c.lo)).toPrecision(2) : v.toFixed(2)) : '–';
+const tagOf = c => layer.vol ? t(layer.key === 'lipid' ? 'cls.' + c.cls : 'g.' + c.name) : t('kind.' + c.kind);
+const expLink = c => c.exp ? `<a href="https://mouse.brain-map.org/experiment/show/${c.exp}" target="_blank" rel="noopener">Allen #${c.exp} ↗</a>` : '';
 
 /* ============================================================
    3D scene
@@ -334,20 +496,38 @@ const AXES = {
   horizontal:{ n:[0,-1,0], ext:B.y, w:2*E.x, h:2*E.z, rot:[-Math.PI/2,0,0], map:(u,v,p)=>[-E.x+2*E.x*u, p, -E.z+2*E.z*v], at:p=>[0,p,0], ccf:'DV', toUm:p=>DVc-p/S,
                cols:NM, rows:NA, uv:(c,r)=>[((MLc-c*VU)*S+E.x)/(2*E.x), ((APc-r*VU)*S+E.z)/(2*E.z)], lab:(c,r,q)=>labelAt(r,q,c) },
 };
+// A tilted section: same view box as a coronal plane, with AP = ap + dv*(DV-4000) + ml*(ML-5700)
+function secAxis(q) {
+  if (q.axis) return q.axis;
+  const zc = (APc - q.ap)*S, len = Math.hypot(q.ml, q.dv, 1);
+  return q.axis = { ...AXES.coronal, sec:q, zc, len, n:[q.ml/len, q.dv/len, -1/len], toUm:() => q.ap,
+    map:(u, v) => { const x = -E.x+2*E.x*u, y = E.y-2*E.y*v; return [x, y, zc + q.dv*y + q.ml*x]; },
+    lab:(c, r) => labelAt(Math.floor((q.ap + q.dv*((r+0.5)*VU-4000) + q.ml*((c+0.5)*VU-5700))/VU), r, c) };
+}
+const ax = () => { const q = activeSec(); return q ? secAxis(q) : AXES[state.axis]; };
 const planePos = () => state.t * AXES[state.axis].ext * 0.98;
 
 const clipOn = () => state.clip && state.path == null;
 function updatePlane() {
-  const a = AXES[state.axis], p = planePos();
-  planeMesh.scale.set(a.w, a.h, 1);
-  planeMesh.rotation.set(...a.rot);
-  planeMesh.position.set(...a.at(p));
+  const a = ax(), p = planePos();
+  planeMesh.matrixAutoUpdate = !a.sec;
+  if (a.sec) {
+    planeMesh.matrix.makeBasis(new THREE.Vector3(a.w, 0, a.sec.ml*a.w), new THREE.Vector3(0, a.h, a.sec.dv*a.h), new THREE.Vector3(...a.n).negate()).setPosition(0, 0, a.zc);
+    planeMesh.matrixWorldNeedsUpdate = true;
+  } else {
+    planeMesh.scale.set(a.w, a.h, 1);
+    planeMesh.rotation.set(...a.rot);
+    planeMesh.position.set(...a.at(p));
+  }
+  const cp = a.sec ? a.zc/a.len : p;
   clipPlane.normal.set(...a.n);
-  clipPlane.constant = clipOn() ? p : 1e3;
+  clipPlane.constant = clipOn() ? cp : 1e3;
   planeMat.visible = state.path == null;     // a pathway needs the whole brain; only the plane's frame stays
   ghostPlane.normal.set(...a.n).negate();
-  ghostPlane.constant = -p;
-  const meta = `${t('axis.'+state.axis)} · ${a.ccf} ${(a.toUm(p)/1000).toFixed(2)} mm`;
+  ghostPlane.constant = -cp;
+  const meta = a.sec ? `${t('sec')} ${a.sec.id} · AP ${(a.sec.ap/1000).toFixed(2)} mm · ${t('sec.tilt')} ${Math.round(Math.atan(Math.hypot(a.sec.dv, a.sec.ml))*180/Math.PI)}°`
+    : `${t('axis.'+state.axis)} · ${a.ccf} ${(a.toUm(p)/1000).toFixed(2)} mm`;
+  planeTag();
   $('#sliceMeta').textContent = meta; $('#bigMeta').textContent = meta;
   $('#slider').value = $('#bigSlider').value = state.t;
 }
@@ -363,19 +543,20 @@ let cur = null;          // { W, H, vals, young, mask }
 let job = null, idleSince = 0;
 
 function newSlice(long) {
-  const a = AXES[state.axis], s = long / Math.max(a.w, a.h);
+  const a = ax(), s = long / Math.max(a.w, a.h);
   const W = Math.round(a.w*s), H = Math.round(a.h*s), n = W*H;
-  return { W, H, long, row:0, a, p:planePos(), cond:{ ...curCond }, vals:new Float32Array(n*NC), young:state.diff ? new Float32Array(n*NC) : null, mask:new Uint8Array(n) };
+  return { W, H, long, row:0, a, p:planePos(), cond:{ ...curCond }, vals:new Float32Array(n*NC), young:state.diff ? new Float32Array(n*NC) : null, mask:new Uint8Array(n), est:new Uint8Array(n), sec:layer.vol ? readySec() : null };
 }
-const rowTmp = new Float32Array(NC);
+const rowTmp = new Float32Array(MAXC);
 function sampleRow(q) {
   const j = q.row++;
   for (let i = 0; i < q.W; i++) {
     const [x, y, z] = q.a.map((i+0.5)/q.W, (j+0.5)/q.H, q.p), k = j*q.W + i;
+    if (layer.vol) { if (nearTissue(x, y, z)) { q.mask[k] = 1; sampleVol(x, y, z, rowTmp, q.sec); if (estShare > 0.5) q.est[k] = 1; q.vals.set(rowTmp.subarray(0, NC), k*NC); } continue; }
     if (sampleParts(x, y, z) < 0.02) continue;    // slightly past the tissue edge; the vector outline trims it
     q.mask[k] = 1;
-    partsToCond(q.cond, rowTmp); q.vals.set(rowTmp, k*NC);
-    if (q.young) { partsToCond(COND.young, rowTmp); q.young.set(rowTmp, k*NC); }
+    partsToCond(q.cond, rowTmp); q.vals.set(rowTmp.subarray(0, NC), k*NC);
+    if (q.young) { partsToCond(COND.young, rowTmp); q.young.set(rowTmp.subarray(0, NC), k*NC); }
   }
 }
 function computeSlice() {
@@ -384,7 +565,9 @@ function computeSlice() {
   cur = q; job = null; idleSince = performance.now();
 }
 function refine() {
-  const want = bigOpen() ? HIGH_OPEN : HIGH;
+  const near = layer.vol && performance.now() - idleSince > 160 ? activeSec() : null;
+  if (near && !secReady(near)) loadSec(near);
+  const want = layer.vol ? (readySec() ? HIGH : 520) : bigOpen() ? HIGH_OPEN : HIGH;   // the public volumes are 100-200 um, so more pixels add nothing
   if (!cur || cur.long >= want || performance.now() - idleSince < 160) return;
   if (!job || job.long !== want) job = newSlice(want);
   const end = performance.now() + 8;
@@ -394,7 +577,7 @@ function refine() {
 
 const fluorCanvas = document.createElement('canvas');   // colored pixels, before outlines
 function composeFluor() {
-  const { W, H, vals, young, mask } = cur;
+  const { W, H, vals, young, mask, est } = cur, hp = Math.max(5, Math.round(W/75));
   fluorCanvas.width = W; fluorCanvas.height = H;
   const ctx = fluorCanvas.getContext('2d');
   const img = ctx.createImageData(W, H), d = img.data;
@@ -410,7 +593,10 @@ function composeFluor() {
       const ctxv = 0.13 * vals[k*NC];
       r += ctxv + c[0]*m; g += ctxv + c[1]*m; b += ctxv + c[2]*m;
     } else {
-      for (const c of vis) { const ch = CHANNELS[c], v = Math.min(1, vals[k*NC+c]*ch.gain); r += ch.color[0]*v; g += ch.color[1]*v; b += ch.color[2]*v; }
+      let seen = !layer.vol || !vis.length;
+      for (const c of vis) { const ch = CHANNELS[c], x = vals[k*NC+c]; if (x !== x) continue; seen = true; const v = Math.min(1, x*ch.gain); r += ch.color[0]*v; g += ch.color[1]*v; b += ch.color[2]*v; }
+      if (!seen) r = g = b = 0.2;            // no measurement here: flat grey, never zero
+      else if (est[k] && ((k % W) + Math.floor(k / W)) % hp < hp*0.3) { r *= 0.45; g *= 0.45; b *= 0.45; }   // estimates are hatched
     }
     const o = k*4;
     d[o] = Math.min(255, r*255); d[o+1] = Math.min(255, g*255); d[o+2] = Math.min(255, b*255); d[o+3] = 255;
@@ -421,8 +607,8 @@ function composeFluor() {
 // Vector paths for the current plane, selection and drill-down level
 let vec = null;
 function updateVectors() {
-  const a = AXES[state.axis];
-  const q = Math.floor(a.toUm(planePos()) / VU), id = [state.axis, q, expanded(), state.path].join();
+  const a = ax();
+  const q = Math.floor(a.toUm(planePos()) / VU), id = [state.axis, a.sec?.id, q, expanded(), state.path].join();
   if (vec?.id !== id) {
     const paths = buildContours(a.cols, a.rows, (c, r) => DISP[a.lab(c, r, q)]);
     const all = paths(i => i), lines = new Path2D();
@@ -470,14 +656,14 @@ function fitCanvas(c, w, h) {
   return false;
 }
 function drawTex() {
-  const a = AXES[state.axis], s = TEX_LONG / Math.max(a.w, a.h), w = Math.round(a.w*s), h = Math.round(a.h*s);
+  const a = ax(), s = TEX_LONG / Math.max(a.w, a.h), w = Math.round(a.w*s), h = Math.round(a.h*s);
   if (fitCanvas(texCanvas, w, h) || !planeTex) rebuildTex();
   drawSection(texCanvas.getContext('2d'), w, h, state.colorBy === 'channels' ? 'fluor' : 'anat', 2.2);
   planeTex.needsUpdate = true;
 }
 // Section box inside a canvas element, in CSS px
 function fitBox(el) {
-  const a = AXES[state.axis], w = el.clientWidth, h = el.clientHeight, s = Math.min(w/a.w, h/a.h);
+  const a = ax(), w = el.clientWidth, h = el.clientHeight, s = Math.min(w/a.w, h/a.h);
   return { x:(w - a.w*s)/2, y:(h - a.h*s)/2, w:a.w*s, h:a.h*s };
 }
 function drawPanel() {
@@ -508,8 +694,9 @@ function regionColor(i) {
   }
   // additive composite of every visible channel, each scaled to its range across regions
   let r = 0.10, g = 0.11, b = 0.13;
+  if (CHANNELS.every((c, ci) => !c.on || !Number.isFinite(st[ci]))) return DARK.clone();
   CHANNELS.forEach((c, ci) => {
-    if (!c.on) return;
+    if (!c.on || !Number.isFinite(st[ci])) return;
     const v = clamp01((st[ci] - STAT_MIN[ci]) / Math.max(1e-6, STAT_MAX[ci] - STAT_MIN[ci]) * c.gain * 0.6);
     r += c.color[0]*v; g += c.color[1]*v; b += c.color[2]*v;
   });
@@ -530,7 +717,7 @@ function setSel(i) {
   updateDisp(); updateColors(); renderCard(); renderRegionList(); needCompose = true;
   if (hadPath != null) { camGoal.pos = homePos(); atHome = false; showTraces(); renderPathList(); updatePlane(); }
   const tab = $('aside').dataset.tab;
-  if (state.sel == null) { if (tab === 'region') setTab('plane'); }
+  if (state.sel == null) { if (tab === 'region') setTab('channels'); }
   else if (state.sel !== had && tab !== 'regions') setTab('region');   // browsing the list keeps the list open
 }
 // Compact layout: the side panel becomes tabs, and the region card moves into it
@@ -556,8 +743,8 @@ function renderCard() {
     <h3>${rname(rg)}</h3>
     <p class="desc">${rdesc(rg)}</p>
     <div class="facts mono"><span>${t('card.volume')} ${rg.volume_mm3 < 1 ? rg.volume_mm3.toFixed(2) : rg.volume_mm3.toFixed(1)} mm³</span>${kids ? `<span>${kids} ${t('card.subCount')}</span>` : ''}</div>
-    <div class="legend mono">${COND_KEYS.map(k => `<span><i></i>${t('cond.'+k)}</span>`).join('')}</div>
-    ${CHANNELS.map((c, ci) => {
+    ${layer.vol ? volRows(STATS[state.sel].young) : `<div class="legend mono">${COND_KEYS.map(k => `<span><i></i>${t('cond.'+k)}</span>`).join('')}</div>`}
+    ${layer.vol ? '' : CHANNELS.map((c, ci) => {
       const v = COND_KEYS.map(k => STATS[state.sel][k][ci]);
       const dv = (v[1]-v[0]) / Math.max(1e-6, v[0]) * 100;
       return `<div class="statrow ${ci === state.focus ? 'f' : ''}" data-ci="${ci}">
@@ -566,10 +753,26 @@ function renderCard() {
         <div class="bars">${v.map((x, k) => `<div class="b ${COND_KEYS[k] === state.cond ? 'cur' : ''}" style="width:${Math.min(100, x/STAT_MAX[ci]*100)}%;--c:${hex(c)}"></div>`).join('')}</div>
       </div>`;
     }).join('')}
-    <p class="foot mono">${t('card.foot')}</p>`;
+    <p class="foot mono">${footOf(state.sel)}</p>`;
   card.classList.remove('hidden');
   card.querySelector('.x').onclick = () => setSel(null);
   card.querySelectorAll('.statrow').forEach(el => el.onclick = () => setFocus(+el.dataset.ci));
+}
+// One bar per channel, most enriched first, against the whole-brain mean
+const vsBrain = (v, c) => (v / STATS[ROOT].young[c] - 1) * 100;
+function volRows(v) {
+  const k = c => Number.isFinite(v[c]) ? vsBrain(v[c], c) : -1e9;
+  return CHANNELS.map((c, ci) => ci).sort((a, b) => k(b) - k(a)).map(ci => {
+    const c = CHANNELS[ci], ok = Number.isFinite(v[ci]);
+    return `<div class="statrow ${ci === state.focus ? 'f' : ''}" data-ci="${ci}"><div><div class="cn"><i style="background:${hex(c)}"></i>${c.name}</div>
+      <div class="mono">${ok ? `${t('card.vsBrain')} ${pct(vsBrain(v[ci], ci))}` : t('noData')}</div></div>
+      <div class="bars">${ok ? `<div class="b cur" style="width:${Math.min(100, v[ci]/STAT_MAX[ci]*100)}%;--c:${hex(c)}"></div>` : ''}</div></div>`;
+  }).join('');
+}
+function footOf(i) {
+  if (!layer.vol) return t('card.foot');
+  const c = CHANNELS[state.focus];
+  return t('card.foot.' + layer.key).replace('{n}', i == null ? layer.mice : c.n?.[i] ?? 0) + (c.exp ? ` ${c.name}: ${expLink(c)}` : '');
 }
 const chip = (i, extra = '') =>
   `<button class="rchip ${state.sel === i ? 'on' : ''} ${extra}" data-i="${i}"><i style="background:#${REGIONS[i].base.getHexString()}"></i>${rname(REGIONS[i])}</button>`;
@@ -582,7 +785,7 @@ function renderRegionList() {
       <div class="regions sub">${CHILDREN[ex].map(i => chip(i)).join('')}</div>`;
   }
   $('#regionList').innerHTML = html;
-  document.querySelectorAll('.rchip').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#regionList .rchip').forEach(b => b.onclick = () => {
     const i = +b.dataset.i;
     setSel(state.sel === i ? (REGIONS[i].level === 2 ? parentOf(i) : null) : i);
   });
@@ -734,10 +937,24 @@ function renderPathList() {
 // Volume-weighted mean of the pathway's regions, per condition and channel
 function pathStats(p) {
   const ids = [...p.set], vol = ids.reduce((a, i) => a + RM[i].volume_mm3, 0);
+  if (layer.vol) {                             // only regions that were measured count
+    const v = CHANNELS.map((_, c) => {
+      const q = ids.filter(i => Number.isFinite(STATS[i].young[c]));
+      return q.reduce((a, i) => a + STATS[i].young[c]*RM[i].volume_mm3, 0) / q.reduce((a, i) => a + RM[i].volume_mm3, 0);
+    });
+    return { young:v, aged:v, treated:v };
+  }
   return Object.fromEntries(COND_KEYS.map(k => [k, CHANNELS.map((_, c) => ids.reduce((a, i) => a + STATS[i][k][c]*RM[i].volume_mm3, 0) / vol)]));
 }
 const pct = v => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(0)}%`;
 function pathInsights(p, st) {
+  if (layer.vol) {
+    const o = CHANNELS.map((_, c) => c).filter(c => Number.isFinite(st.young[c])).sort((a, b) => vsBrain(st.young[b], b) - vsBrain(st.young[a], a));
+    if (!o.length) return [t('noData')];
+    const a = o[0], z = o[o.length-1], hi = [...p.set].filter(i => Number.isFinite(STATS[i].young[a])).sort((x, y) => STATS[y].young[a] - STATS[x].young[a])[0];
+    const put = (k, m) => t(k).replace(/\{(\w+)\}/g, (_, x) => m[x]);
+    return [put('pw.vol1', { g:CHANNELS[a].name, d:pct(vsBrain(st.young[a], a)) }), put('pw.vol2', { g:CHANNELS[z].name, d:pct(vsBrain(st.young[z], z)) }), put('pw.ins2', { g:CHANNELS[a].name, r:rname(RM[hi]) })];
+  }
   const gl = CHANNELS.map((c, i) => c.kind === 'glycan' ? i : -1).filter(i => i >= 0), ids = [...p.set];
   const rel = c => (st[state.cond][c] / Math.max(1e-6, STATS[ROOT][state.cond][c]) - 1) * 100;
   const top = gl.slice().sort((a, b) => Math.abs(rel(b)) - Math.abs(rel(a)))[0];
@@ -752,6 +969,8 @@ function pathInsights(p, st) {
   return out;
 }
 function renderPathCard(card) {
+  const on = CHANNELS.map((c, i) => c.on ? i : -1).filter(i => i >= 0);
+  const cols = !layer.vol ? CHANNELS.map((_, i) => i) : on.length ? on.slice(0, 6) : [state.focus];
   const p = curPath(), st = pathStats(p), mx = Math.max(...p.links.map(l => l.density));
   const scroll = card.scrollTop;
   card.innerHTML = `
@@ -761,23 +980,25 @@ function renderPathCard(card) {
     <p class="desc">${t(`pw.${p.key}.desc`)}</p>
     <h4>${t('pw.route')}</h4>
     ${p.links.map(l => `<div class="route" style="--c:${p.color}" title="${rname(RM[l.s])} → ${rname(RM[l.t])} (${l.n})"><span>${acr(l.s)} → ${acr(l.t)}</span><div class="bar"><i style="width:${Math.max(2, l.density/mx*100)}%"></i></div><span class="mono">${l.density.toFixed(3)}</span></div>`).join('')}
-    <h4>${t('pw.sig')}</h4>
+    <h4>${t(layer.vol ? 'pw.sig.' + layer.key : 'pw.sig')}</h4>
     <ul class="ins">${pathInsights(p, st).map(x => `<li>${x}</li>`).join('')}</ul>
-    <div class="legend mono" style="margin-top:10px">${COND_KEYS.map(k => `<span><i></i>${t('cond.'+k)}</span>`).join('')}</div>
-    ${CHANNELS.map((c, ci) => {
+    ${layer.vol ? volRows(st.young) : `<div class="legend mono" style="margin-top:10px">${COND_KEYS.map(k => `<span><i></i>${t('cond.'+k)}</span>`).join('')}</div>`}
+    ${layer.vol ? '' : CHANNELS.map((c, ci) => {
       const v = COND_KEYS.map(k => st[k][ci]), dv = (v[1]-v[0]) / Math.max(1e-6, v[0]) * 100;
       return `<div class="statrow ${ci === state.focus ? 'f' : ''}" data-ci="${ci}">
         <div><div class="cn"><i style="background:${hex(c)}"></i>${c.name}</div><div class="mono">${t('card.agedVsYoung')} ${pct(dv)}</div></div>
         <div class="bars">${v.map((x, k) => `<div class="b ${COND_KEYS[k] === state.cond ? 'cur' : ''}" style="width:${Math.min(100, x/STAT_MAX[ci]*100)}%;--c:${hex(c)}"></div>`).join('')}</div></div>`;
     }).join('')}
-    <h4>${t('pw.byRegion')} · ${t('cond.'+state.cond)}${state.diff ? ' ' + t('diff') : ''}</h4>
-    <table class="heat"><tr><th></th>${CHANNELS.map(c => `<th title="${c.name}"><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${hex(c)}"></i></th>`).join('')}</tr>
-    ${[...p.set].map(i => `<tr><th title="${rname(RM[i])}">${acr(i)}</th>${CHANNELS.map((c, ci) => {
+    <h4>${layer.vol ? t('pw.byRegion.vol') : `${t('pw.byRegion')} · ${t('cond.'+state.cond)}${state.diff ? ' ' + t('diff') : ''}`}</h4>
+    <table class="heat"><tr><th></th>${cols.map(ci => CHANNELS[ci]).map(c => `<th title="${c.name}"><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${hex(c)}"></i></th>`).join('')}</tr>
+    ${[...p.set].map(i => `<tr><th title="${rname(RM[i])}">${acr(i)}</th>${cols.map(ci => {
+      const c = CHANNELS[ci];
+      if (!Number.isFinite(STATS[i].young[ci])) return `<td title="${t('noData')}">–</td>`;
       const v = STATS[i][state.cond][ci], d = v - STATS[i].young[ci], f = state.diff ? Math.min(1, Math.abs(d)/0.3) : clamp01(v/STAT_MAX[ci]);
       const col = state.diff ? (d >= 0 ? '#ff8c33' : '#40bfff') : hex(c);
-      return `<td style="background:color-mix(in srgb, ${col} ${Math.round(8 + f*72)}%, var(--panel-2))" title="${rname(RM[i])} · ${c.name}">${state.diff ? d.toFixed(2) : v.toFixed(2)}</td>`;
+      return `<td style="background:color-mix(in srgb, ${col} ${Math.round(8 + f*72)}%, var(--panel-2))" title="${rname(RM[i])} · ${c.name}">${state.diff ? d.toFixed(2) : layer.vol ? pct(vsBrain(v, ci)) : v.toFixed(2)}</td>`;
     }).join('')}</tr>`).join('')}</table>
-    <p class="foot mono">${t('pw.foot')}${p.cre ? ' ' + t('pw.cre') : ''}</p>`;
+    <p class="foot mono">${t(layer.vol ? 'pw.foot.vol' : 'pw.foot')}${p.cre ? ' ' + t('pw.cre') : ''}${layer.vol ? ' ' + footOf(null) : ''} Oh et al., Nature 2014 · <a href="https://connectivity.brain-map.org" target="_blank" rel="noopener">connectivity.brain-map.org ↗</a></p>`;
   card.classList.remove('hidden'); card.scrollTop = scroll;
   card.querySelector('.x').onclick = () => setSel(null);
   card.querySelectorAll('.statrow').forEach(el => el.onclick = () => setFocus(+el.dataset.ci));
@@ -790,21 +1011,31 @@ function renderChannels() {
   $('#chanList').innerHTML = CHANNELS.map((c, i) => `
     <div class="chan ${i === state.focus ? 'focus' : ''}" data-i="${i}">
       <button class="sw ${c.on ? 'on' : ''}" style="--c:${hex(c)}" data-tip="tip.toggle" aria-label="toggle ${c.name}"></button>
-      <div class="cname"><span>${c.name}</span><span class="tag">${t('kind.'+c.kind)}</span></div>
+      <div class="cname"><span>${c.name}</span><span class="tag">${tagOf(c)}</span></div>
       <input type="range" min="0.4" max="3" step="0.01" value="${c.gain}" data-tip="tip.gain" aria-label="gain ${c.name}">
     </div>`).join('');
   document.querySelectorAll('.chan').forEach(row => {
     const i = +row.dataset.i;
     row.onclick = () => setFocus(i);
-    row.querySelector('.sw').onclick = e => { e.stopPropagation(); CHANNELS[i].on = !CHANNELS[i].on; e.currentTarget.classList.toggle('on'); updateColors(); needCompose = true; };
+    row.querySelector('.sw').onclick = e => { e.stopPropagation(); const c = CHANNELS[i]; c.on = !c.on; e.currentTarget.classList.toggle('on'); wantVol(i); if (layer.vol) refreshPlane(); updateColors(); if (state.path != null) renderCard(); needCompose = true; };
     const sl = row.querySelector('input');
     sl.onclick = e => e.stopPropagation();
     sl.oninput = () => { CHANNELS[i].gain = +sl.value; updateColors(); needCompose = true; };
   });
 }
+// a measured channel's volume is fetched the first time it is shown
+function wantVol(i) {
+  const c = CHANNELS[i], L = layer;
+  if (!L.vol || volOf(c)) return;
+  $('#layerMsg').textContent = t('layer.loading');
+  loadVol(c).then(() => { $('#layerMsg').textContent = ''; if (layer === L) { job = null; needSlice = true; } },
+    e => { console.error(e); $('#layerMsg').textContent = t('layer.fail'); });
+}
+document.querySelectorAll('[data-layer]').forEach(b => b.onclick = () => setLayer(b.dataset.layer));
 function setFocus(i) {
   state.focus = i;
   document.querySelectorAll('.chan').forEach(r => r.classList.toggle('focus', +r.dataset.i === i));
+  if (layer.vol) { wantVol(i); renderBrain(); }
   renderCard(); updateColors(); needCompose = true;
 }
 function renderColorBy() {
@@ -854,6 +1085,7 @@ function setView(v, push = true) {
   if (v === 'about') { closeBig(); tour(-1); $('#about').scrollTop = 0; } else resize();
 }
 document.querySelectorAll('a[data-view], button[data-view]').forEach(b => b.onclick = e => { e.preventDefault(); setView(b.dataset.view); });
+$('#toData').onclick = e => { e.preventDefault(); setView('about'); $('#dataCredits').scrollIntoView(); };
 addEventListener('hashchange', () => setView(location.hash === '#about' ? 'about' : 'atlas', false));
 
 function applyTheme(th) {
@@ -867,7 +1099,7 @@ function applyI18n() {
   document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : state.lang;
   $('#lang').value = state.lang;
   document.querySelectorAll('[data-i18n]').forEach(el => el.textContent = t(el.dataset.i18n));
-  renderChannels(); renderColorBy(); renderCard(); renderRegionList(); renderPathList(); labelTraces(); updatePlane();
+  renderLayer(); renderChannels(); renderColorBy(); renderCard(); renderRegionList(); renderPathList(); labelTraces(); updatePlane();
   leaveSection();
   if (step >= 0) tour(step);
 }
@@ -954,10 +1186,10 @@ function zoomAt(f, cx, cy) {
 const pointAt = (el, box, e) => {
   const r = el.getBoundingClientRect(), u = (e.clientX - r.left - box.x)/box.w, v = (e.clientY - r.top - box.y)/box.h;
   if (u < 0 || v < 0 || u > 1 || v > 1) return null;
-  const pt = AXES[state.axis].map(u, v, planePos()), L = regionAt(...pt);
+  const pt = ax().map(u, v, planePos()), L = regionAt(...pt);
   return L ? { pt, L } : null;
 };
-const hv = new Float32Array(NC), hy = new Float32Array(NC);
+const hv = new Float32Array(MAXC), hy = new Float32Array(MAXC);
 function hoverSection(hit) {
   if (!hit) return leaveSection();
   marker.position.set(...hit.pt); marker.visible = true;
@@ -966,7 +1198,8 @@ function hoverSection(hit) {
   if (tissue && state.diff) sample(...hit.pt, COND.young, hy);
   const chans = !tissue ? [] : state.diff
     ? [`Δ ${CHANNELS[state.focus].name.split(' ')[0]} ${(hv[state.focus] - hy[state.focus]).toFixed(2)}`]
-    : CHANNELS.map((c, ci) => c.on ? `${c.name.split(' ')[0]} ${hv[ci].toFixed(2)}` : null).filter(Boolean);
+    : CHANNELS.map((c, ci) => c.on ? `${layer.vol ? c.name : c.name.split(' ')[0]} ${realVal(c, hv[ci])}` : null).filter(Boolean);
+  if (tissue && layer.vol) chans.push(readySec() ? t('tag.real') : estShare > 0.5 ? t('est') : t('meas'));
   const rest = [`${ap}/${dv}/${ml}`, ...chans].join(' · ');
   $('#readout').textContent = `${r.acronym} · ${rest}`;
   $('#bigReadout').textContent = `${rname(r)} (${r.acronym}) · ${rest}`;
@@ -1060,7 +1293,7 @@ function tour(i) {
   tr.style.display = 'block';
   const [sel, k] = STEPS[i];
   if (COMPACT.matches) { const tab = { '#slicePanel':'plane', '#chanPanel':'channels', '#regionPanel':'regions', '#pathPanel':'pathways' }[sel]; if (tab) setTab(tab); }
-  const el = $(sel); el.scrollIntoView?.({ block:'nearest' });
+  const el = $(sel); el.scrollIntoView?.({ block:COMPACT.matches ? 'nearest' : 'start' });
   const r = el.getBoundingClientRect(), pad = 6;
   Object.assign(tr.querySelector('.spot').style, { left:(r.left-pad)+'px', top:(r.top-pad)+'px', width:(r.width+2*pad)+'px', height:(r.height+2*pad)+'px' });
   const pop = tr.querySelector('.pop'), last = i === STEPS.length - 1;
@@ -1153,7 +1386,7 @@ function frameLoop() {
 /* init */
 applyTheme(state.theme);
 setCond(state.cond);
-placeCard(); setTab('plane');
+placeCard(); setTab('channels');
 document.querySelector('[data-axis="coronal"]').classList.add('on');
 applyI18n();
 updateColors();

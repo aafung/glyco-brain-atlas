@@ -179,6 +179,22 @@ h2 { font-family:"Instrument Serif", Georgia, serif; font-weight:400; font-size:
 .rchip.open { border-color:var(--accent); color:var(--text); }
 .credit { padding:14px 18px 22px; line-height:1.55; }
 
+#layerSeg { display:flex; margin-bottom:10px; } #layerSeg button { flex:1; padding:6px 4px; }
+#brainRow { display:flex; flex-direction:column; gap:8px; margin:0 2px 10px; padding:10px; border-radius:12px; background:color-mix(in srgb, var(--panel-2) 60%, transparent); font-size:13px; }
+#brainRow[hidden], #planeTag[hidden] { display:none; } #brainRow label.mono { display:flex; align-items:center; gap:8px; } #brainRow select { flex:1; min-width:0; } #brainRow .toggle { white-space:normal; } #brainRow .toggle input { flex:none; } #brainRow .note { margin:0; }
+.secnav { display:flex; gap:8px; } .secnav .btn { flex:1; text-align:center; padding:5px 8px; }
+#planeTag { position:absolute; left:8px; bottom:8px; z-index:1; padding:2px 7px; border-radius:6px; background:rgba(5,7,10,.72); color:#c9cdd8; font-size:10px; pointer-events:none; }
+#planeTag.real { color:#0a0c11; background:#d9b878; } #bigTag { color:var(--accent); }
+#layerMsg, #layerNote { margin:0 2px 8px; } #layerMsg:empty, #layerNote:empty { display:none; } .note a, .foot a { text-decoration-color:var(--accent); text-underline-offset:2px; }
+body.measured .tag { text-transform:none; letter-spacing:0; font-size:11.5px; }   /* Greek letters and gene names keep their case */
+body.measured #condWrap, body.measured .center .toggle { opacity:.38; } body.measured #condWrap button, body.measured .center .toggle, body.measured #diff { cursor:not-allowed; }
+/* wide screens: the current plane stays put while the rest of the panel scrolls under it */
+@media (min-width: 900.02px) and (min-height: 520.02px) {
+  #slicePanel { position:sticky; top:0; z-index:3; background:var(--panel); box-shadow:0 10px 18px -14px rgba(0,0,0,.55); }
+  .slice-wrap { width:100%; max-height:34vh; }
+  #chanPanel, #regionPanel, #pathPanel { scroll-margin-top:calc(min(34vh, 290px) + 124px); }
+}
+
 /* about */
 #about { display:none; overflow:auto; }
 body[data-view="about"] #about { display:block; }
@@ -188,10 +204,16 @@ body[data-view="about"] #about { display:block; }
 .hero h2 { font-size:clamp(38px, 5vw, 60px); line-height:1.02; margin:14px 0 18px; }
 .hero p { font-size:17px; line-height:1.6; color:var(--muted); margin:0; max-width:62ch; }
 .hero img { width:200px; height:200px; object-fit:contain; }
-.creator { display:grid; grid-template-columns:260px 1fr; gap:44px; align-items:center; padding:56px 0; border-bottom:1px solid var(--line); }
-.creator img { width:260px; aspect-ratio:4/5; object-fit:cover; border-radius:18px; border:1px solid var(--line); }
-.creator h3 { font-family:"Instrument Serif", Georgia, serif; font-weight:400; font-size:44px; margin:10px 0 6px; line-height:1; }
-.creator p { margin:0; color:var(--muted); font-size:15px; }
+.authors { padding:56px 0; border-bottom:1px solid var(--line); }
+.authors h3 { font-family:"Instrument Serif", Georgia, serif; font-weight:400; font-size:44px; margin:0 0 28px; line-height:1; }
+.people { display:grid; grid-template-columns:repeat(6, minmax(0,1fr)); gap:18px; }
+.person img, .person .ph { display:block; width:100%; height:auto; aspect-ratio:4/5; object-fit:cover; border-radius:14px; border:1px solid var(--line); }
+.person .ph { display:grid; place-items:center; background:var(--panel-2); color:var(--muted); font-family:"Instrument Serif", Georgia, serif; font-size:40px; }
+.person h4 { margin:12px 0 2px; font-weight:500; font-size:15px; line-height:1.25; }
+.person p { margin:0; color:var(--muted); font-size:13px; line-height:1.35; }
+.data { padding:56px 0; border-bottom:1px solid var(--line); display:grid; grid-template-columns:200px 1fr; gap:28px; }
+.data dl { margin:0; display:flex; flex-direction:column; gap:22px; } .data dt { font-weight:500; margin-bottom:4px; } .data dd { margin:0; color:var(--muted); font-size:14px; line-height:1.55; overflow-wrap:anywhere; }
+.data dd a { color:var(--text); text-decoration-color:var(--accent); text-underline-offset:3px; }
 figure { margin:0; padding:56px 0; border-bottom:1px solid var(--line); }
 figure img { width:100%; border-radius:18px; display:block; border:1px solid var(--line); }
 figcaption { margin-top:12px; }
@@ -222,8 +244,8 @@ figcaption { margin-top:12px; }
 .pop .btn.primary { background:var(--text); color:var(--bg); border-color:var(--text); }
 .pop .skip { margin-right:auto; border:0; background:none; color:var(--muted); cursor:pointer; padding:0; }
 
-@media (max-width: 1100px) { .sub { display:none; } main { grid-template-columns:1fr 340px; } #slider { width:150px; } .groups { grid-template-columns:repeat(2, 1fr); } }
-@media (max-width: 760px) { .hero, .creator, .credits { grid-template-columns:1fr; } .hero img { display:none; } }
+@media (max-width: 1100px) { .people { grid-template-columns:repeat(3, minmax(0,1fr)); } .sub { display:none; } main { grid-template-columns:1fr 340px; } #slider { width:150px; } .groups { grid-template-columns:repeat(2, 1fr); } }
+@media (max-width: 760px) { .hero, .credits, .data { grid-template-columns:1fr; } .people { grid-template-columns:repeat(2, minmax(0,1fr)); } .hero img { display:none; } }
 /* Compact layout: phones and portrait tablets. The same query is COMPACT in app.js. */
 #tabs { display:none; }
 @media (max-width: 900px), (max-height: 520px) {
@@ -280,8 +302,8 @@ figcaption { margin-top:12px; }
   .pop { width:min(310px, calc(100vw - 24px)); }
   .pop .btn, .pop .skip { min-height:40px; }
   .about-wrap { padding:32px 20px 56px; }
-  .hero, .creator, figure, .ack, .credits { padding-top:32px; padding-bottom:32px; }
-  .creator, .credits { gap:20px; }
+  .hero, .authors, .data, figure, .ack, .credits { padding-top:32px; padding-bottom:32px; }
+  .credits, .data { gap:20px; }
 }
 @media (max-width: 480px) { #labels div { font-size:10px; } #labels .pname { font-size:17px; } #tabs button { font-size:12px; } .brand h1 { display:none; } #nav button { padding:8px 6px; font-size:13px; } header { padding:8px 10px; } .brand { gap:0; } .mark { width:28px; height:28px; } .tools { gap:4px; } .tools .icon { width:34px; height:34px; flex:none; } #lang { padding:6px 0 6px 6px; max-width:88px; } .center { flex-wrap:wrap; } .center .seg button { padding:8px 9px; font-size:13px; } .center .toggle { font-size:13px; } .groups { gap:22px 14px; } .ack h3 { font-size:40px; } }
 /* short portrait screens: phone browsers with their toolbars showing */
@@ -403,7 +425,7 @@ figcaption { margin-top:12px; }
       <span class="mono" data-i18n="colorBy"></span>
       <select id="colorBy"><option value="anatomy"></option><option value="channels"></option></select>
     </div>
-    <div class="badge mono" data-i18n="badge"></div>
+    <div class="badge mono" id="badge"></div>
     <div id="dock">
       <div class="hint mono" data-i18n="hint"></div>
       <div id="sectionbar" class="glass">
@@ -419,17 +441,17 @@ figcaption { margin-top:12px; }
     </div>
   </section>
 
-  <aside data-tab="plane">
+  <aside data-tab="channels">
     <div id="tabs">
-      <button data-tab="plane" data-i18n="tab.plane"></button>
       <button data-tab="channels" data-i18n="channels"></button>
       <button data-tab="regions" data-i18n="regions"></button>
       <button data-tab="pathways" data-i18n="pathways"></button>
       <button data-tab="region" data-i18n="tab.region" disabled></button>
+      <button data-tab="plane" data-i18n="tab.plane"></button>
     </div>
     <div class="panel" id="slicePanel">
       <div class="panel-h"><h2 data-i18n="section"></h2><span class="mono" id="sliceMeta"></span></div>
-      <div class="slice-wrap"><canvas id="slice2d" tabindex="0" role="button" aria-label="Enlarge"></canvas>
+      <div class="slice-wrap"><span id="planeTag" class="mono" hidden></span><canvas id="slice2d" tabindex="0" role="button" aria-label="Enlarge"></canvas>
         <button id="expand" data-tip="tip.expand" aria-label="Enlarge"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 1.5h4v4M12.5 1.5 8 6M5.5 12.5h-4v-4M1.5 12.5 6 8"/></svg></button></div>
       <div class="row">
         <label class="toggle" data-tip="tip.outlines"><input type="checkbox" id="outlines" checked><span data-i18n="outlines"></span></label>
@@ -438,6 +460,14 @@ figcaption { margin-top:12px; }
     </div>
     <div class="panel" id="chanPanel">
       <div class="panel-h"><h2 data-i18n="channels"></h2></div>
+      <div class="seg" id="layerSeg" data-tip="tip.layer">
+        <button data-layer="glycan" data-i18n="layer.glycan"></button>
+        <button data-layer="lipid" data-i18n="layer.lipid"></button>
+        <button data-layer="gene" data-i18n="layer.gene"></button>
+      </div>
+      <p class="note" id="layerMsg" role="status"></p>
+      <p class="note" id="layerNote"></p>
+      <div id="brainRow" hidden></div>
       <div id="chanList"></div>
       <p class="note" data-i18n="channelsHint"></p>
     </div>
@@ -450,14 +480,14 @@ figcaption { margin-top:12px; }
       <div id="pathList" class="regions"></div>
       <p class="note" data-i18n="pathwaysHint"></p>
     </div>
-    <div class="credit mono" data-i18n="credit"></div>
+    <div class="credit mono"><span data-i18n="credit"></span> <a href="#about" id="toData" data-i18n="data.link"></a></div>
   </aside>
 </main>
 
 <div id="big" role="dialog" aria-modal="true" aria-labelledby="bigTitle">
   <div class="big-box">
     <div class="big-bar">
-      <h2 id="bigTitle" data-i18n="section"></h2><span class="mono" id="bigMeta"></span><span class="grow"></span>
+      <h2 id="bigTitle" data-i18n="section"></h2><span class="mono" id="bigMeta"></span><span class="mono" id="bigTag"></span><span class="grow"></span>
       <input type="range" id="bigSlider" min="-1" max="1" step="0.005" value="0.1" data-tip="tip.slider" aria-label="Plane position">
       <button class="btn" id="bigOut" aria-label="Zoom out">−</button><button class="btn mono" id="bigZoom" aria-label="Reset zoom">100%</button><button class="btn" id="bigIn" aria-label="Zoom in">+</button>
       <button class="btn" id="bigClose" aria-label="Close">×</button>
@@ -479,12 +509,15 @@ figcaption { margin-top:12px; }
       <img class="mark-light" src="img/logo-light.png" alt="Glyco Brain Atlas logo">
     </div>
 
-    <div class="creator">
-      <img src="img/headshot.jpg" alt="Dr. Anthony Fung">
-      <div>
-        <div class="eyebrow" data-i18n="about.creator"></div>
-        <h3>Dr. Anthony Fung</h3>
-        <p data-i18n="about.role"></p>
+    <div class="authors">
+      <h3 data-i18n="about.cofirst"></h3>
+      <div class="people">
+        <div class="person"><img src="img/person-fung.jpg" alt="Dr. Anthony Fung" width="480" height="600"><h4>Dr. Anthony Fung</h4><p data-i18n="about.postdoc"></p></div>
+        <div class="person"><img src="img/person-gao.jpg" alt="Dr. Fu Gao" width="480" height="600"><h4>Dr. Fu Gao</h4><p data-i18n="about.postdoc"></p></div>
+        <div class="person"><img src="img/person-lin.jpg" alt="Louise Lin" width="480" height="600"><h4>Louise Lin</h4><p data-i18n="about.grad"></p></div>
+        <div class="person"><img src="img/person-tian.jpg" alt="Dr. Xiaolong Tian" width="480" height="600"><h4>Dr. Xiaolong Tian</h4><p data-i18n="about.postdoc"></p></div>
+        <div class="person"><div class="ph" aria-hidden="true">ZL</div><h4>Zixi Li</h4><p data-i18n="about.grad"></p></div>
+        <div class="person"><div class="ph" aria-hidden="true">SF</div><h4>Senny Fu</h4><p data-i18n="about.grad"></p></div>
       </div>
     </div>
 
@@ -520,11 +553,20 @@ figcaption { margin-top:12px; }
       <p class="all"><a href="https://www.fan-lab.org/" target="_blank" rel="noopener" data-i18n="about.all"></a></p>
     </div>
 
+    <div class="data" id="dataCredits">
+      <div class="eyebrow" data-i18n="about.data"></div>
+      <dl>
+        <div><dt data-i18n="data.anat"></dt><dd>Wang Q. et al. The Allen Mouse Brain Common Coordinate Framework: a 3D reference atlas. <i>Cell</i> 181, 936–953 (2020). <a href="https://doi.org/10.1016/j.cell.2020.04.007" target="_blank" rel="noopener">doi:10.1016/j.cell.2020.04.007 ↗</a><br>Allen Institute for Brain Science (2011). Allen Reference Atlas – Mouse Brain [brain atlas]. Available from <a href="https://atlas.brain-map.org" target="_blank" rel="noopener">atlas.brain-map.org ↗</a>.<br><span data-i18n="data.anat.use"></span> <a href="https://alleninstitute.org/terms-of-use/" target="_blank" rel="noopener">Allen Institute Terms of Use ↗</a></dd></div>
+        <div><dt data-i18n="data.path"></dt><dd>Oh S.W. et al. A mesoscale connectome of the mouse brain. <i>Nature</i> 508, 207–214 (2014). <a href="https://doi.org/10.1038/nature13186" target="_blank" rel="noopener">doi:10.1038/nature13186 ↗</a><br>Allen Institute. Allen Mouse Brain Connectivity Atlas [dataset]. Available from <a href="https://connectivity.brain-map.org" target="_blank" rel="noopener">connectivity.brain-map.org ↗</a>.<br><span data-i18n="data.path.use"></span> <a href="https://alleninstitute.org/terms-of-use/" target="_blank" rel="noopener">Allen Institute Terms of Use ↗</a></dd></div>
+        <div><dt data-i18n="data.gene"></dt><dd>Allen Institute (2004). Allen Mouse Brain Atlas [dataset]. Available from <a href="https://mouse.brain-map.org" target="_blank" rel="noopener">mouse.brain-map.org ↗</a>.<br>Lein E.S. et al. Genome-wide atlas of gene expression in the adult mouse brain. <i>Nature</i> 445, 168–176 (2007). <a href="https://doi.org/10.1038/nature05453" target="_blank" rel="noopener">doi:10.1038/nature05453 ↗</a><br><span data-i18n="data.gene.use"></span> <a href="https://alleninstitute.org/terms-of-use/" target="_blank" rel="noopener">Allen Institute Terms of Use ↗</a></dd></div>
+        <div><dt data-i18n="data.lipid"></dt><dd>Fusar Bassini L. et al. The lipidomic architecture of the mouse brain. <i>Nature</i> 658, 205–217 (2026). <a href="https://doi.org/10.1038/s41586-026-11050-0" target="_blank" rel="noopener">doi:10.1038/s41586-026-11050-0 ↗</a> (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY ↗</a>)<br>Fusar Bassini L. Lipid Brain Atlas: Other Data Files Bundle [dataset]. Zenodo (2025). <a href="https://doi.org/10.5281/zenodo.15379565" target="_blank" rel="noopener">doi:10.5281/zenodo.15379565 ↗</a><br><span data-i18n="data.lipid.use"></span></dd></div>
+      </dl>
+    </div>
+
     <div class="credits">
       <div class="eyebrow" data-i18n="about.credits"></div>
       <ul>
         <li><span data-i18n="about.folded"></span> · <a href="https://www.instagram.com/thefolded.mind/" target="_blank" rel="noopener">@thefolded.mind ↗</a></li>
-        <li data-i18n="about.allen"></li>
         <li data-i18n="about.models"></li>
       </ul>
     </div>
@@ -538,7 +580,7 @@ figcaption { margin-top:12px; }
 <script type="module">
 // Soft password gate for a static site. It keeps casual visitors out of the page, but the files
 // themselves are still public on a static host. See DEPLOY.md for real access control.
-import { I18N } from './js/i18n.js?v=4';
+import { I18N } from './js/i18n.js?v=9';
 const HASH = '44ade8511b4f272b0b3ccc68104ec2624cf03b7f6a404e7de2bbbc3fbbfb92f8';   // sha256 of the password
 const lang = localStorage.getItem('gba.lang') || 'en';
 const g = k => I18N[lang]?.[k] ?? I18N.en[k];
@@ -555,7 +597,7 @@ async function unlock() {
   const txt = document.getElementById('bootText'), retry = document.getElementById('bootRetry');
   txt.textContent = g('loading');
   if (location.hash === '#about') document.body.dataset.view = 'about';
-  try { await import('./js/app.js?v=4'); }
+  try { await import('./js/app.js?v=9'); }
   catch (err) {
     console.error(err);
     if (document.body.classList.contains('loaded')) return;
