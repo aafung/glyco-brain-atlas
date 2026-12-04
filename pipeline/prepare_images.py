@@ -17,7 +17,7 @@ PEOPLE = {
     "fung": ("headshot 1.jpg", (.027, 0, .94)),
     "gao": ("Fu headshot.png", (.13, .06, .735)),
     "lin": ("louise_headshot.JPEG", (0, .03, 1)),
-    "tian": ("xiaolong headshot.jpeg", (.232, 0, .51)),
+    "tian": ("xiaolong headshot.jpeg", (.06, .01, .88)),
     "liu": ("Zixi_headshot.png", (0, .03, 1)),
     "senny": ("Senny Headshot.png", (0, .03, 1)),
 }
